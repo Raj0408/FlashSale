@@ -10,6 +10,10 @@ Build a runnable ticket reservation backend that can be exercised under repeatab
 - Provide clear steps: **Watch normal traffic → Make buyers compete → Release a hold and retry**.
 - Put traffic controls beside the experiment and show a request sample with request ID, buyer, ticket, status, and outcome reason.
 - Keep simulated rows, counters, events, and topology values visibly labeled. The current UI is not connected to a backend and does not measure throughput.
+- Let the reviewer edit starting stock, place or cancel an admin hold, change traffic during a run, and finish early to get a report.
+- Explain the admission counters in the UI: offered requests, admitted requests after the simulated filter/capacity gate, and requests turned away at that gate. Keep trace-row counts explicitly identified as a sample.
+- Make the final report state the run duration, request totals, admitted/rejected totals, sampled contention examples, cancelled holds, and the stock reconciliation: free + held + sold + escrow = starting stock.
+- Keep terms plain in the reviewer-facing shell. Prefer “reservation flow,” “failed-message queue,” and “stock check” where those are clearer than internal architecture labels.
 
 ## Backend milestone
 

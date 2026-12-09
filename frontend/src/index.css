@@ -21,6 +21,7 @@
   .button-primary { @apply bg-indigo-600 text-white shadow-lg shadow-indigo-200 hover:bg-indigo-700; }
   .button-secondary { @apply border border-slate-200 bg-white text-slate-700 shadow-sm hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700; }
   .button-small { @apply min-h-8 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs text-indigo-700 hover:bg-indigo-100; }
+  .button-dark { @apply inline-flex min-h-9 items-center justify-center rounded-xl border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-white shadow-sm hover:border-indigo-400 hover:bg-slate-800 focus-visible:ring-offset-slate-950; }
   .metric-card { @apply flex min-w-0 items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm; }
   .metric-icon { @apply grid h-9 w-9 shrink-0 place-items-center rounded-xl; }
   .metric-icon.indigo { @apply bg-indigo-50 text-indigo-600; }

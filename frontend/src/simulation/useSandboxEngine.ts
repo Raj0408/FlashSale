@@ -20,21 +20,21 @@ export const SCENARIO_STEPS = [
     eyebrow: 'STEP 1 · WATCH NORMAL TRAFFIC',
     title: 'A few buyers request seats',
     description: 'Start the run and watch each request claim a short stock hold before checkout confirms it.',
-    outcome: 'See the normal path: request → hold → confirmation.',
+    outcome: 'Choose starting stock and run a short baseline.',
   },
   {
     id: 'incident' as const,
     eyebrow: 'STEP 2 · MAKE THEM COMPETE',
     title: 'Thousands hit the same seats',
     description: 'Raise traffic. Many buyers now contend for one seat; one request gets the hold, duplicates are rejected, and capacity pressure is visible.',
-    outcome: 'Watch one winner, rejected duplicates, and requests waiting behind capacity.',
+    outcome: 'See who got the hold, who was rejected, and why.',
   },
   {
     id: 'recovery' as const,
     eyebrow: 'STEP 3 · RELEASE AND TRY AGAIN',
     title: 'An expired hold frees the seat',
     description: 'A checkout times out. Its temporary hold is released, so a waiting buyer can retry; then check that stock still reconciles.',
-    outcome: 'See the hold release, the next attempt, and the final stock check.',
+    outcome: 'Cancel a hold, let another buyer try, then read the run report.',
   },
 ];
 
@@ -138,15 +138,15 @@ export const createInitialState = (): SimulationState => {
   const state = {
     services: initialServices(),
     traffic: { targetRps: 240, virtualUsers: 480, botRatio: 8, running: false },
-    inventory: { initialStock: INITIAL_STOCK, available: 946, reserved: 22, sold: 32, escrow: 0, unitPrice: 5000 },
+    inventory: { resourceId: 'EVT-2026-A12', initialStock: INITIAL_STOCK, available: INITIAL_STOCK, reserved: 0, sold: 0, escrow: 0, unitPrice: 5000 },
     orders: baseOrders(),
     trades: [],
     ownership: baseOwnership(),
     ledger: baseLedger(),
-    events: [makeEvent(0, 'SYSTEM', 'Simulation ready', '1,000 tickets loaded. The conservation invariant is active.', 'SUCCESS')],
+    events: [makeEvent(0, 'SYSTEM', 'Simulation ready', '1,000 tickets loaded. No tickets are held or sold yet.', 'SUCCESS')],
     requestTraces: [],
-    logs: [makeLog(0, 'SUCCESS', 'Invariant auditor', '1,000 tickets loaded · stock invariant verified.')],
-    metrics: { requestedRps: 0, acceptedRps: 0, rejectedRps: 0, p95LatencyMs: 24, reservations: 22, completedOrders: 32, dlqMessages: 0 },
+    logs: [makeLog(0, 'SUCCESS', 'Stock check', '1,000 tickets available · stock total verified.')],
+    metrics: { requestedRps: 0, acceptedRps: 0, rejectedRps: 0, p95LatencyMs: 24, reservations: 0, completedOrders: 0, dlqMessages: 0, requestsTotal: 0, admittedTotal: 0, rejectedTotal: 0, duplicateTotal: 0, releasedTotal: 0 },
     invariant: { inventoryBalanced: true, ledgerBalanced: true, duplicateOwnership: false, driftDetected: false, message: 'Inventory and ledger invariants verified.' },
     phase: 'BASELINE' as const,
     scenarioStep: 0,
@@ -184,10 +184,10 @@ export const tickSimulation = (input: SimulationState): SimulationState => {
   const accepted = Math.min(Math.max(0, requested - botRejects), capacity);
   const rejected = Math.max(0, requested - accepted);
   const traceCount = requested >= 1000 ? 10 : Math.max(4, Math.min(8, Math.ceil(requested / 80)));
-  const resources = ['Section A · Seat 12', 'Section A · Seat 12', 'Section A · Seat 12', 'Section A · Seat 12', 'Section A · Seat 13', 'Section B · Seat 04', 'Section A · Seat 12', 'Section C · Seat 08', 'Section A · Seat 12', 'Section B · Seat 04'];
+  const resources = [input.inventory.resourceId, input.inventory.resourceId, input.inventory.resourceId, input.inventory.resourceId, `${input.inventory.resourceId}-13`, `${input.inventory.resourceId}-B04`, `${input.inventory.resourceId}-A12`, `${input.inventory.resourceId}-C08`, `${input.inventory.resourceId}-A12`, `${input.inventory.resourceId}-B04`];
   const requestTraces: RequestTrace[] = Array.from({ length: traceCount }, (_, index) => {
     const resource = resources[index];
-    const isContended = resource === 'Section A · Seat 12';
+    const isContended = resource === input.inventory.resourceId;
     const isWinner = index === 0 || !isContended && index % 3 === 0;
     const isDuplicate = isContended && !isWinner;
     const isCapacityReject = !isWinner && !isDuplicate && rejected > 0;
@@ -234,6 +234,11 @@ export const tickSimulation = (input: SimulationState): SimulationState => {
     reservations: input.metrics.reservations + reserveDelta,
     completedOrders: input.metrics.completedOrders + settleDelta,
     dlqMessages,
+    requestsTotal: input.metrics.requestsTotal + Math.round(requested / 2),
+    admittedTotal: input.metrics.admittedTotal + Math.round(accepted / 2),
+    rejectedTotal: input.metrics.rejectedTotal + Math.max(0, Math.round(requested / 2) - Math.round(accepted / 2)),
+    duplicateTotal: input.metrics.duplicateTotal + requestTraces.filter((trace) => trace.status === 'DUPLICATE').length,
+    releasedTotal: input.metrics.releasedTotal,
   };
   let state: SimulationState = { ...input, services, inventory, metrics, requestTraces: [...requestTraces, ...input.requestTraces].slice(0, 60), clock, seed };
   if (rejected > 0) {
@@ -294,6 +299,26 @@ export const reduceSimulation = (input: SimulationState, action: SimulationActio
     case 'START': return { ...input, traffic: { ...input.traffic, running: true }, isScenarioActive: true };
     case 'PAUSE': return { ...input, traffic: { ...input.traffic, running: false } };
     case 'TICK': return tickSimulation(input);
+    case 'SET_STOCK': {
+      const quantity = Math.max(input.inventory.sold + input.inventory.reserved + input.inventory.escrow, Math.min(5000, Math.floor(action.quantity)));
+      const available = quantity - input.inventory.sold - input.inventory.reserved - input.inventory.escrow;
+      const state = { ...input, inventory: { ...input.inventory, initialStock: quantity, available } };
+      return { ...state, invariant: invariantFor(state) };
+    }
+    case 'PLACE_TEST_HOLD': {
+      if (input.inventory.available < 1) return input;
+      const state = { ...input, inventory: { ...input.inventory, available: input.inventory.available - 1, reserved: input.inventory.reserved + 1 }, requestTraces: [{ id: `admin-hold-${input.clock}`, buyer: 'admin-test', resource: input.inventory.resourceId, status: 'WAITING' as const, reason: 'Admin created a temporary hold for the release test', timestamp: input.clock }, ...input.requestTraces].slice(0, 60) };
+      return { ...withAudit(state, makeEvent(input.clock, 'RESERVATION', 'Test hold placed', `One unit of ${input.inventory.resourceId} moved into reserved stock.`, 'INFO'), makeLog(input.clock, 'INFO', 'Admin controls', 'Temporary test hold placed.')), invariant: invariantFor(state) };
+    }
+    case 'CANCEL_HOLD': {
+      if (input.inventory.reserved < 1) return input;
+      const trace = input.requestTraces.find((item) => item.status === 'WAITING' || item.status === 'RESERVED');
+      const requestTraces = trace ? input.requestTraces.map((item) => item.id === trace.id ? { ...item, status: 'RELEASED' as const, reason: 'Admin cancelled hold · unit returned to stock' } : item) : [{ id: `admin-release-${input.clock}`, buyer: 'buyer-retry', resource: input.inventory.resourceId, status: 'RELEASED' as const, reason: 'Admin cancelled hold · unit returned to stock', timestamp: input.clock }, ...input.requestTraces].slice(0, 60);
+      const state = { ...input, inventory: { ...input.inventory, reserved: input.inventory.reserved - 1, available: input.inventory.available + 1 }, requestTraces };
+      const released = { ...state, metrics: { ...state.metrics, releasedTotal: state.metrics.releasedTotal + 1 } };
+      return { ...withAudit(released, makeEvent(input.clock, 'RECOVERY', 'Hold cancelled', `One unit of ${input.inventory.resourceId} returned to available stock for the next buyer.`, 'SUCCESS'), makeLog(input.clock, 'SUCCESS', 'Admin controls', 'One hold cancelled and returned to stock.')), invariant: invariantFor(released) };
+    }
+    case 'END_RUN': return { ...input, traffic: { ...input.traffic, running: false }, phase: 'COMPLETE' };
     case 'RESERVE_REQUEST': {
       if (input.processedRequestIds.includes(action.requestId)) return input;
       const quantity = Math.max(1, Math.floor(action.quantity));
@@ -318,13 +343,7 @@ export const reduceSimulation = (input: SimulationState, action: SimulationActio
         traffic: incident ? { ...state.traffic, targetRps: 1900, virtualUsers: 3600, botRatio: 42 } : { ...state.traffic, targetRps: 300, virtualUsers: 600, botRatio: 6 },
         services: state.services.map((svc) => svc.id === 'payment-authorizer' ? { ...svc, failureRate: incident ? 72 : 0, latencyMs: incident ? 2200 : 85 } : svc),
       };
-      if (recovery && state.inventory.reserved > 0) {
-        state = {
-          ...state,
-          inventory: { ...state.inventory, reserved: state.inventory.reserved - 1, available: state.inventory.available + 1 },
-          requestTraces: [{ id: `req-${state.clock}-released`, buyer: 'buyer-218', resource: 'Section A · Seat 12', status: 'RELEASED' as const, reason: 'Checkout timed out · hold released back to stock', timestamp: state.clock }, ...state.requestTraces].slice(0, 60),
-        };
-      }
+      if (recovery && state.inventory.reserved > 0) state = reduceSimulation(state, { type: 'CANCEL_HOLD' });
       return withAudit(state, makeEvent(input.clock, incident ? 'FAILURE' : 'RECOVERY', incident ? 'Flash-sale pressure enabled' : 'Traffic normalized', incident ? 'The incident now exercises rate limiting, circuit protection, and async recovery.' : 'Traffic is calm again; replay DLQ messages and verify the ledger.', incident ? 'WARN' : 'SUCCESS'), makeLog(input.clock, 'INFO', 'Scenario runner', incident ? 'Act 2: flash-sale spike enabled.' : 'Act 3: recovery mode enabled.'));
     }
     case 'PLACE_ORDER': {
@@ -366,6 +385,10 @@ export function useSandboxEngine() {
   const setService = useCallback((id: string, patch: Partial<ServiceNodeConfig>) => dispatch({ type: 'SET_SERVICE', id, patch }), []);
   const injectFailure = useCallback((id: string, failureRate: number, latencyMs: number) => dispatch({ type: 'INJECT_FAILURE', id, failureRate, latencyMs }), []);
   const replayDlq = useCallback((id: string) => dispatch({ type: 'REPLAY_DLQ', id }), []);
+  const setStock = useCallback((quantity: number) => dispatch({ type: 'SET_STOCK', quantity }), []);
+  const placeTestHold = useCallback(() => dispatch({ type: 'PLACE_TEST_HOLD' }), []);
+  const cancelHold = useCallback(() => dispatch({ type: 'CANCEL_HOLD' }), []);
+  const endRun = useCallback(() => dispatch({ type: 'END_RUN' }), []);
   const placeOrder = useCallback((side: 'BID' | 'ASK', price: number, quantity: number, ownerId: string) => dispatch({ type: 'PLACE_ORDER', side, price, quantity, ownerId }), []);
   const cancelOrder = useCallback((id: string) => dispatch({ type: 'CANCEL_ORDER', id }), []);
   const matchOrders = useCallback(() => dispatch({ type: 'MATCH_ORDERS' }), []);
@@ -377,5 +400,5 @@ export function useSandboxEngine() {
     totalDlq: state.services.reduce((sum, svc) => sum + svc.dlqCount, 0),
   }), [state.orders, state.services]);
 
-  return { state, ...derived, startScenario, pauseSimulation, resetSimulation, advanceStep, setTrafficConfig, setService, injectFailure, replayDlq, placeOrder, cancelOrder, matchOrders, settleTrade, dispatch };
+  return { state, ...derived, startScenario, pauseSimulation, resetSimulation, advanceStep, setTrafficConfig, setService, injectFailure, replayDlq, setStock, placeTestHold, cancelHold, endRun, placeOrder, cancelOrder, matchOrders, settleTrade, dispatch };
 }

@@ -31,6 +31,7 @@ export interface TrafficConfig {
 }
 
 export interface InventoryState {
+  resourceId: string;
   initialStock: number;
   available: number;
   reserved: number;
@@ -93,6 +94,11 @@ export interface MetricSnapshot {
   reservations: number;
   completedOrders: number;
   dlqMessages: number;
+  requestsTotal: number;
+  admittedTotal: number;
+  rejectedTotal: number;
+  duplicateTotal: number;
+  releasedTotal: number;
 }
 
 export interface SandboxLog {
@@ -156,6 +162,10 @@ export type SimulationAction =
   | { type: 'RESET' }
   | { type: 'TICK' }
   | { type: 'RESERVE_REQUEST'; requestId: string; quantity: number }
+  | { type: 'SET_STOCK'; quantity: number }
+  | { type: 'PLACE_TEST_HOLD' }
+  | { type: 'CANCEL_HOLD' }
+  | { type: 'END_RUN' }
   | { type: 'ADVANCE_SCENARIO' }
   | { type: 'SET_TRAFFIC'; patch: Partial<TrafficConfig> }
   | { type: 'SET_SERVICE'; id: string; patch: Partial<ServiceNodeConfig> }
