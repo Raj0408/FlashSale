@@ -12,8 +12,11 @@ Build a runnable ticket reservation backend that can be exercised under repeatab
 - Keep simulated rows, counters, events, and topology values visibly labeled. The current UI is not connected to a backend and does not measure throughput.
 - Let the reviewer edit starting stock, place or cancel an admin hold, change traffic during a run, and finish early to get a report.
 - Explain the admission counters in the UI: offered requests, admitted requests after the simulated filter/capacity gate, and requests turned away at that gate. Keep trace-row counts explicitly identified as a sample.
-- Make the final report state the run duration, request totals, admitted/rejected totals, sampled contention examples, cancelled holds, and the stock reconciliation: free + held + sold + escrow = starting stock.
+- Make the final report state the run duration, request totals, admitted/rejected totals, sampled contention examples, cancelled holds, and the stock reconciliation: free + held + sold + escrow + admin-blocked = starting stock.
 - Keep terms plain in the reviewer-facing shell. Prefer “reservation flow,” “failed-message queue,” and “stock check” where those are clearer than internal architecture labels.
+- Make admin holds target a named resource, show success or failure, prevent repeated holds on the same active resource, and distinguish held, booked, and available resources. Add a whole-pool block/unblock control.
+- Make recovery visibly release one held resource and retry it with a fresh request ID. Show the current event and let reviewers expand a scrollable request history.
+- Include simulated response time and failure details in the run report, plus side-by-side Go/Spring measurement fields marked **not measured** until real API load tests are connected.
 
 ## Backend milestone
 

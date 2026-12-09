@@ -37,6 +37,7 @@ export interface InventoryState {
   reserved: number;
   sold: number;
   escrow: number;
+  blocked: number;
   unitPrice: number;
 }
 
@@ -99,6 +100,10 @@ export interface MetricSnapshot {
   rejectedTotal: number;
   duplicateTotal: number;
   releasedTotal: number;
+  adminHoldSuccessTotal: number;
+  adminHoldFailureTotal: number;
+  resourceBlockedTotal: number;
+  stockRejectedTotal: number;
 }
 
 export interface SandboxLog {
@@ -122,9 +127,16 @@ export interface RequestTrace {
   id: string;
   buyer: string;
   resource: string;
-  status: 'WAITING' | 'RESERVED' | 'CONFIRMED' | 'REJECTED' | 'DUPLICATE' | 'RELEASED';
+  status: 'WAITING' | 'RESERVED' | 'CONFIRMED' | 'REJECTED' | 'DUPLICATE' | 'RELEASED' | 'BLOCKED';
   reason: string;
   timestamp: number;
+}
+
+export interface AdminFeedback {
+  tone: 'SUCCESS' | 'FAILURE' | 'INFO';
+  title: string;
+  detail: string;
+  resourceId?: string;
 }
 
 export interface ScenarioStep {
@@ -151,6 +163,9 @@ export interface SimulationState {
   phase: ScenarioPhase;
   scenarioStep: number;
   isScenarioActive: boolean;
+  adminHeldResourceIds: string[];
+  allResourcesBlocked: boolean;
+  adminFeedback: AdminFeedback | null;
   processedRequestIds: string[];
   clock: number;
   seed: number;
@@ -163,8 +178,11 @@ export type SimulationAction =
   | { type: 'TICK' }
   | { type: 'RESERVE_REQUEST'; requestId: string; quantity: number }
   | { type: 'SET_STOCK'; quantity: number }
-  | { type: 'PLACE_TEST_HOLD' }
-  | { type: 'CANCEL_HOLD' }
+  | { type: 'SET_RESOURCE_ID'; resourceId: string }
+  | { type: 'PLACE_TEST_HOLD'; resourceId: string }
+  | { type: 'CANCEL_HOLD'; resourceId?: string }
+  | { type: 'BLOCK_ALL_RESOURCES' }
+  | { type: 'UNBLOCK_ALL_RESOURCES' }
   | { type: 'END_RUN' }
   | { type: 'ADVANCE_SCENARIO' }
   | { type: 'SET_TRAFFIC'; patch: Partial<TrafficConfig> }

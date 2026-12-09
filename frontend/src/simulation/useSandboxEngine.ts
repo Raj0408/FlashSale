@@ -33,8 +33,8 @@ export const SCENARIO_STEPS = [
     id: 'recovery' as const,
     eyebrow: 'STEP 3 · RELEASE AND TRY AGAIN',
     title: 'An expired hold frees the seat',
-    description: 'A checkout times out. Its temporary hold is released, so a waiting buyer can retry; then check that stock still reconciles.',
-    outcome: 'Cancel a hold, let another buyer try, then read the run report.',
+    description: 'Release one hold and immediately retry with a fresh request ID. Check whether the next buyer claims the same resource.',
+    outcome: 'See the release and retry result, then read the run report.',
   },
 ];
 
@@ -101,7 +101,7 @@ const makeEvent = (
 
 const invariantFor = (state: Pick<SimulationState, 'inventory' | 'ledger' | 'ownership'>): InvariantResult => {
   const { inventory, ledger, ownership } = state;
-  const inventoryBalanced = inventory.initialStock === inventory.available + inventory.reserved + inventory.sold + inventory.escrow;
+  const inventoryBalanced = inventory.initialStock === inventory.available + inventory.reserved + inventory.sold + inventory.escrow + inventory.blocked;
   const ledgerTotal = ledger.reduce((sum, entry) => sum + (entry.direction === 'CREDIT' ? entry.amount : -entry.amount), 0);
   const ledgerBalanced = ledgerTotal === 0;
   const duplicateOwnership = ownership.some((record) => record.quantity < 0);
@@ -138,7 +138,7 @@ export const createInitialState = (): SimulationState => {
   const state = {
     services: initialServices(),
     traffic: { targetRps: 240, virtualUsers: 480, botRatio: 8, running: false },
-    inventory: { resourceId: 'EVT-2026-A12', initialStock: INITIAL_STOCK, available: INITIAL_STOCK, reserved: 0, sold: 0, escrow: 0, unitPrice: 5000 },
+    inventory: { resourceId: 'EVT-2026-A12', initialStock: INITIAL_STOCK, available: INITIAL_STOCK, reserved: 0, sold: 0, escrow: 0, blocked: 0, unitPrice: 5000 },
     orders: baseOrders(),
     trades: [],
     ownership: baseOwnership(),
@@ -146,11 +146,14 @@ export const createInitialState = (): SimulationState => {
     events: [makeEvent(0, 'SYSTEM', 'Simulation ready', '1,000 tickets loaded. No tickets are held or sold yet.', 'SUCCESS')],
     requestTraces: [],
     logs: [makeLog(0, 'SUCCESS', 'Stock check', '1,000 tickets available · stock total verified.')],
-    metrics: { requestedRps: 0, acceptedRps: 0, rejectedRps: 0, p95LatencyMs: 24, reservations: 0, completedOrders: 0, dlqMessages: 0, requestsTotal: 0, admittedTotal: 0, rejectedTotal: 0, duplicateTotal: 0, releasedTotal: 0 },
+    metrics: { requestedRps: 0, acceptedRps: 0, rejectedRps: 0, p95LatencyMs: 24, reservations: 0, completedOrders: 0, dlqMessages: 0, requestsTotal: 0, admittedTotal: 0, rejectedTotal: 0, duplicateTotal: 0, releasedTotal: 0, adminHoldSuccessTotal: 0, adminHoldFailureTotal: 0, resourceBlockedTotal: 0, stockRejectedTotal: 0 },
     invariant: { inventoryBalanced: true, ledgerBalanced: true, duplicateOwnership: false, driftDetected: false, message: 'Inventory and ledger invariants verified.' },
     phase: 'BASELINE' as const,
     scenarioStep: 0,
     isScenarioActive: false,
+    adminHeldResourceIds: [],
+    allResourcesBlocked: false,
+    adminFeedback: null,
     processedRequestIds: [],
     clock: 0,
     seed: INITIAL_SEED,
@@ -191,17 +194,20 @@ export const tickSimulation = (input: SimulationState): SimulationState => {
     const isWinner = index === 0 || !isContended && index % 3 === 0;
     const isDuplicate = isContended && !isWinner;
     const isCapacityReject = !isWinner && !isDuplicate && rejected > 0;
-    const status: RequestTrace['status'] = isWinner ? input.phase === 'INCIDENT' && index === 0 && seed % 4 === 0 ? 'WAITING' : 'CONFIRMED'
+    const adminBlocked = input.allResourcesBlocked || input.adminHeldResourceIds.includes(resource);
+    const status: RequestTrace['status'] = adminBlocked ? 'BLOCKED' : isWinner && input.inventory.available < 1 ? 'REJECTED' : isWinner ? input.phase === 'INCIDENT' && index === 0 && seed % 4 === 0 ? 'WAITING' : 'CONFIRMED'
         : isDuplicate ? 'DUPLICATE' : isCapacityReject ? 'REJECTED' : 'RESERVED';
-    const reason = status === 'CONFIRMED' ? 'Atomic hold won · checkout confirmed'
+    const reason = status === 'BLOCKED' ? input.allResourcesBlocked ? 'Admin blocked the full stock pool' : 'Admin hold is active for this resource'
+      : status === 'CONFIRMED' ? 'Reservation won · checkout completed'
       : status === 'WAITING' ? 'Payment step waiting · stock hold active'
           : status === 'DUPLICATE' ? 'Seat already held by an earlier request'
-            : status === 'REJECTED' ? 'Admission limit reached · retry after backoff'
+            : status === 'REJECTED' ? input.inventory.available < 1 ? 'No free tickets remain in the stock pool' : 'Admission limit reached · retry after backoff'
               : 'Request queued for stock check';
     return { id: `req-${clock}-${index + 1}`, buyer: `buyer-${String((seed + index * 17) % 999).padStart(3, '0')}`, resource, status, reason, timestamp: clock - index * 18 };
   });
-  const reserveDelta = Math.min(input.inventory.available, Math.max(0, Math.floor(accepted / 90)));
-  const settleDelta = Math.min(input.inventory.reserved + reserveDelta, Math.max(0, Math.floor(accepted / 150)));
+  const reserveDelta = input.allResourcesBlocked ? 0 : Math.min(input.inventory.available, Math.max(0, Math.floor(accepted / 90)));
+  const trafficHolds = Math.max(0, input.inventory.reserved - input.adminHeldResourceIds.length);
+  const settleDelta = Math.min(trafficHolds + reserveDelta, Math.max(0, Math.floor(accepted / 150)));
   const inventory = {
     ...input.inventory,
     available: input.inventory.available - reserveDelta,
@@ -239,6 +245,10 @@ export const tickSimulation = (input: SimulationState): SimulationState => {
     rejectedTotal: input.metrics.rejectedTotal + Math.max(0, Math.round(requested / 2) - Math.round(accepted / 2)),
     duplicateTotal: input.metrics.duplicateTotal + requestTraces.filter((trace) => trace.status === 'DUPLICATE').length,
     releasedTotal: input.metrics.releasedTotal,
+    adminHoldSuccessTotal: input.metrics.adminHoldSuccessTotal,
+    adminHoldFailureTotal: input.metrics.adminHoldFailureTotal,
+    resourceBlockedTotal: input.metrics.resourceBlockedTotal + requestTraces.filter((trace) => trace.status === 'BLOCKED').length,
+    stockRejectedTotal: input.metrics.stockRejectedTotal + requestTraces.filter((trace) => trace.status === 'REJECTED' && trace.reason.includes('No free tickets')).length,
   };
   let state: SimulationState = { ...input, services, inventory, metrics, requestTraces: [...requestTraces, ...input.requestTraces].slice(0, 60), clock, seed };
   if (rejected > 0) {
@@ -300,28 +310,62 @@ export const reduceSimulation = (input: SimulationState, action: SimulationActio
     case 'PAUSE': return { ...input, traffic: { ...input.traffic, running: false } };
     case 'TICK': return tickSimulation(input);
     case 'SET_STOCK': {
-      const quantity = Math.max(input.inventory.sold + input.inventory.reserved + input.inventory.escrow, Math.min(5000, Math.floor(action.quantity)));
-      const available = quantity - input.inventory.sold - input.inventory.reserved - input.inventory.escrow;
-      const state = { ...input, inventory: { ...input.inventory, initialStock: quantity, available } };
+      const committed = input.inventory.sold + input.inventory.reserved + input.inventory.escrow + input.inventory.blocked;
+      const quantity = Math.max(committed, Math.min(5000, Math.max(1, Math.floor(action.quantity))));
+      const available = quantity - committed;
+      const blocked = input.allResourcesBlocked ? input.inventory.blocked + available : input.inventory.blocked;
+      const state = { ...input, inventory: { ...input.inventory, initialStock: quantity, available: input.allResourcesBlocked ? 0 : available, blocked } };
       return { ...state, invariant: invariantFor(state) };
     }
+    case 'SET_RESOURCE_ID': {
+      const resourceId = action.resourceId.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 40);
+      if (!resourceId || resourceId === input.inventory.resourceId) return input;
+      const state = { ...input, inventory: { ...input.inventory, resourceId }, adminFeedback: { tone: 'INFO' as const, title: 'Target resource updated', detail: `Admin controls now target ${resourceId}.`, resourceId } };
+      return withAudit(state, makeEvent(input.clock, 'SYSTEM', 'Target resource changed', `Admin controls now target ${resourceId}.`, 'INFO'), makeLog(input.clock, 'INFO', 'Admin controls', `Target resource changed to ${resourceId}.`));
+    }
     case 'PLACE_TEST_HOLD': {
-      if (input.inventory.available < 1) return input;
-      const state = { ...input, inventory: { ...input.inventory, available: input.inventory.available - 1, reserved: input.inventory.reserved + 1 }, requestTraces: [{ id: `admin-hold-${input.clock}`, buyer: 'admin-test', resource: input.inventory.resourceId, status: 'WAITING' as const, reason: 'Admin created a temporary hold for the release test', timestamp: input.clock }, ...input.requestTraces].slice(0, 60) };
-      return { ...withAudit(state, makeEvent(input.clock, 'RESERVATION', 'Test hold placed', `One unit of ${input.inventory.resourceId} moved into reserved stock.`, 'INFO'), makeLog(input.clock, 'INFO', 'Admin controls', 'Temporary test hold placed.')), invariant: invariantFor(state) };
+      const resourceId = action.resourceId.trim();
+      const alreadyBooked = input.requestTraces.some((trace) => trace.resource === resourceId && trace.status === 'CONFIRMED');
+      const alreadyHeld = input.adminHeldResourceIds.includes(resourceId);
+      const reason = input.allResourcesBlocked ? 'All resources are blocked by admin.' : alreadyHeld ? 'This resource already has an admin hold.' : alreadyBooked ? 'This resource is already booked and cannot be held.' : input.inventory.available < 1 ? 'No free tickets remain in the pool.' : '';
+      if (reason) {
+        const failed = { ...input, metrics: { ...input.metrics, adminHoldFailureTotal: input.metrics.adminHoldFailureTotal + 1 }, adminFeedback: { tone: 'FAILURE' as const, title: 'Hold failed', detail: `${resourceId}: ${reason}`, resourceId } };
+        return withAudit(failed, makeEvent(input.clock, 'FAILURE', 'Admin hold failed', `${resourceId}: ${reason}`, 'WARN'), makeLog(input.clock, 'WARN', 'Admin controls', `Hold failed for ${resourceId}: ${reason}`));
+      }
+      const trace: RequestTrace = { id: `admin-hold-${input.clock}-${input.metrics.adminHoldSuccessTotal + 1}`, buyer: 'admin', resource: resourceId, status: 'WAITING', reason: 'Admin hold active · reservation traffic cannot claim this resource', timestamp: input.clock };
+      const state: SimulationState = { ...input, adminHeldResourceIds: [...input.adminHeldResourceIds, resourceId], inventory: { ...input.inventory, available: input.inventory.available - 1, reserved: input.inventory.reserved + 1 }, metrics: { ...input.metrics, adminHoldSuccessTotal: input.metrics.adminHoldSuccessTotal + 1 }, requestTraces: [trace, ...input.requestTraces].slice(0, 60), adminFeedback: { tone: 'SUCCESS', title: 'Resource held', detail: `${resourceId} is held by admin. Requests for it will be blocked until you release it.`, resourceId } };
+      return { ...withAudit(state, makeEvent(input.clock, 'RESERVATION', 'Resource held by admin', `${resourceId} moved to held stock. Requests for this resource will be blocked until released.`, 'SUCCESS'), makeLog(input.clock, 'SUCCESS', 'Admin controls', `${resourceId} held; one unit removed from free stock.`)), invariant: invariantFor(state) };
     }
     case 'CANCEL_HOLD': {
+      const heldResource = action.resourceId ?? input.adminHeldResourceIds[0];
+      if (action.resourceId && !input.adminHeldResourceIds.includes(action.resourceId)) {
+        const failed = { ...input, metrics: { ...input.metrics, adminHoldFailureTotal: input.metrics.adminHoldFailureTotal + 1 }, adminFeedback: { tone: 'FAILURE' as const, title: 'Release failed', detail: `${action.resourceId} has no active admin hold.` } };
+        return withAudit(failed, makeEvent(input.clock, 'FAILURE', 'Hold release failed', `${action.resourceId} has no active admin hold.`, 'WARN'), makeLog(input.clock, 'WARN', 'Admin controls', `No active admin hold on ${action.resourceId}.`));
+      }
       if (input.inventory.reserved < 1) return input;
-      const trace = input.requestTraces.find((item) => item.status === 'WAITING' || item.status === 'RESERVED');
-      const requestTraces = trace ? input.requestTraces.map((item) => item.id === trace.id ? { ...item, status: 'RELEASED' as const, reason: 'Admin cancelled hold · unit returned to stock' } : item) : [{ id: `admin-release-${input.clock}`, buyer: 'buyer-retry', resource: input.inventory.resourceId, status: 'RELEASED' as const, reason: 'Admin cancelled hold · unit returned to stock', timestamp: input.clock }, ...input.requestTraces].slice(0, 60);
-      const state = { ...input, inventory: { ...input.inventory, reserved: input.inventory.reserved - 1, available: input.inventory.available + 1 }, requestTraces };
+      const releaseResult = input.allResourcesBlocked ? 'Hold released · resource remains blocked until the pool is reopened' : 'Admin released the hold · returned to free stock';
+      const feedbackDetail = input.allResourcesBlocked ? `${heldResource ?? input.inventory.resourceId} is no longer held, but remains blocked until the pool is reopened.` : `${heldResource ?? input.inventory.resourceId} returned to free stock.`;
+      const trace = input.requestTraces.find((item) => item.resource === heldResource && (item.status === 'WAITING' || item.status === 'RESERVED'));
+      const requestTraces = trace ? input.requestTraces.map((item) => item.id === trace.id ? { ...item, status: 'RELEASED' as const, reason: releaseResult } : item) : [{ id: `admin-release-${input.clock}`, buyer: 'admin', resource: heldResource ?? input.inventory.resourceId, status: 'RELEASED' as const, reason: releaseResult, timestamp: input.clock }, ...input.requestTraces].slice(0, 60);
+      const state = { ...input, adminHeldResourceIds: heldResource ? input.adminHeldResourceIds.filter((id) => id !== heldResource) : input.adminHeldResourceIds, inventory: { ...input.inventory, reserved: input.inventory.reserved - 1, available: input.allResourcesBlocked ? input.inventory.available : input.inventory.available + 1, blocked: input.allResourcesBlocked ? input.inventory.blocked + 1 : input.inventory.blocked }, requestTraces, adminFeedback: { tone: 'SUCCESS' as const, title: 'Hold released', detail: feedbackDetail, resourceId: heldResource } };
       const released = { ...state, metrics: { ...state.metrics, releasedTotal: state.metrics.releasedTotal + 1 } };
-      return { ...withAudit(released, makeEvent(input.clock, 'RECOVERY', 'Hold cancelled', `One unit of ${input.inventory.resourceId} returned to available stock for the next buyer.`, 'SUCCESS'), makeLog(input.clock, 'SUCCESS', 'Admin controls', 'One hold cancelled and returned to stock.')), invariant: invariantFor(released) };
+      return { ...withAudit(released, makeEvent(input.clock, 'RECOVERY', 'Hold released', feedbackDetail, 'SUCCESS'), makeLog(input.clock, 'SUCCESS', 'Admin controls', `Hold released for ${heldResource ?? input.inventory.resourceId}.`)), invariant: invariantFor(released) };
+    }
+    case 'BLOCK_ALL_RESOURCES': {
+      if (input.allResourcesBlocked) return input;
+      const state = { ...input, allResourcesBlocked: true, inventory: { ...input.inventory, available: 0, blocked: input.inventory.blocked + input.inventory.available }, adminFeedback: { tone: 'INFO' as const, title: 'Resource pool blocked', detail: 'All free tickets moved to blocked stock. Existing holds remain held.' } };
+      return { ...withAudit(state, makeEvent(input.clock, 'FAILURE', 'All resources blocked', `${state.inventory.blocked} units removed from sale. Incoming reservation attempts will be denied.`, 'WARN'), makeLog(input.clock, 'WARN', 'Admin controls', 'All free resources blocked from reservation.')), invariant: invariantFor(state) };
+    }
+    case 'UNBLOCK_ALL_RESOURCES': {
+      if (!input.allResourcesBlocked) return input;
+      const state = { ...input, allResourcesBlocked: false, inventory: { ...input.inventory, available: input.inventory.available + input.inventory.blocked, blocked: 0 }, adminFeedback: { tone: 'SUCCESS' as const, title: 'Resource pool reopened', detail: `${input.inventory.blocked} blocked tickets returned to free stock.` } };
+      return { ...withAudit(state, makeEvent(input.clock, 'RECOVERY', 'Resource pool unblocked', `${state.inventory.available} units returned to sale.`, 'SUCCESS'), makeLog(input.clock, 'SUCCESS', 'Admin controls', 'Resource pool reopened.')), invariant: invariantFor(state) };
     }
     case 'END_RUN': return { ...input, traffic: { ...input.traffic, running: false }, phase: 'COMPLETE' };
     case 'RESERVE_REQUEST': {
       if (input.processedRequestIds.includes(action.requestId)) return input;
       const quantity = Math.max(1, Math.floor(action.quantity));
+      if (input.allResourcesBlocked) return withAudit(input, makeEvent(input.clock, 'FAILURE', 'Retry denied', `Request ${action.requestId} reached the stock pool while all resources were blocked.`, 'WARN'), makeLog(input.clock, 'WARN', 'Redis stock', `Request ${action.requestId} denied by the admin block.`));
       if (quantity > input.inventory.available) {
         return withAudit(input, makeEvent(input.clock, 'RESERVATION', 'Reservation rejected', `Request ${action.requestId} exceeded available stock.`, 'WARN'), makeLog(input.clock, 'WARN', 'Redis gatekeeper', `Request ${action.requestId} rejected · insufficient stock.`));
       }
@@ -343,8 +387,24 @@ export const reduceSimulation = (input: SimulationState, action: SimulationActio
         traffic: incident ? { ...state.traffic, targetRps: 1900, virtualUsers: 3600, botRatio: 42 } : { ...state.traffic, targetRps: 300, virtualUsers: 600, botRatio: 6 },
         services: state.services.map((svc) => svc.id === 'payment-authorizer' ? { ...svc, failureRate: incident ? 72 : 0, latencyMs: incident ? 2200 : 85 } : svc),
       };
-      if (recovery && state.inventory.reserved > 0) state = reduceSimulation(state, { type: 'CANCEL_HOLD' });
-      return withAudit(state, makeEvent(input.clock, incident ? 'FAILURE' : 'RECOVERY', incident ? 'Flash-sale pressure enabled' : 'Traffic normalized', incident ? 'The incident now exercises rate limiting, circuit protection, and async recovery.' : 'Traffic is calm again; replay DLQ messages and verify the ledger.', incident ? 'WARN' : 'SUCCESS'), makeLog(input.clock, 'INFO', 'Scenario runner', incident ? 'Act 2: flash-sale spike enabled.' : 'Act 3: recovery mode enabled.'));
+      if (recovery && state.inventory.reserved > 0) {
+        const retryResource = state.adminHeldResourceIds[0] ?? state.inventory.resourceId;
+        state = reduceSimulation(state, { type: 'CANCEL_HOLD' });
+        const retryId = `retry-${state.clock}-${state.metrics.requestsTotal + 1}`;
+        if (!state.allResourcesBlocked && state.inventory.available > 0) {
+          state = reduceSimulation(state, { type: 'RESERVE_REQUEST', requestId: retryId, quantity: 1 });
+          state = { ...state, metrics: { ...state.metrics, requestsTotal: state.metrics.requestsTotal + 1, admittedTotal: state.metrics.admittedTotal + 1 } };
+          const retryTrace: RequestTrace = { id: retryId, buyer: `buyer-retry-${state.metrics.releasedTotal}`, resource: retryResource, status: 'RESERVED', reason: 'Retry after release succeeded · new request key claimed the returned unit', timestamp: state.clock };
+          state = { ...state, requestTraces: [retryTrace, ...state.requestTraces].slice(0, 60) };
+          state = withAudit(state, makeEvent(state.clock, 'RECOVERY', 'Next buyer claimed released resource', `${retryResource} was released, then reserved by a new request.`, 'SUCCESS'), makeLog(state.clock, 'SUCCESS', 'Retry simulation', `New request ${retryId} claimed ${retryResource}.`));
+        } else {
+          const poolBlocked = state.allResourcesBlocked;
+          const retryTrace: RequestTrace = { id: retryId, buyer: `buyer-retry-${state.metrics.releasedTotal}`, resource: retryResource, status: poolBlocked ? 'BLOCKED' : 'REJECTED', reason: poolBlocked ? 'Retry stopped · the full resource pool is blocked by admin' : 'Retry stopped · no free tickets remain', timestamp: state.clock };
+          state = { ...state, metrics: { ...state.metrics, requestsTotal: state.metrics.requestsTotal + 1, admittedTotal: state.metrics.admittedTotal + 1, resourceBlockedTotal: state.metrics.resourceBlockedTotal + (poolBlocked ? 1 : 0), stockRejectedTotal: state.metrics.stockRejectedTotal + (poolBlocked ? 0 : 1) }, requestTraces: [retryTrace, ...state.requestTraces].slice(0, 60) };
+        }
+      }
+      if (recovery) state = { ...state, adminFeedback: { tone: state.requestTraces[0]?.status === 'RESERVED' ? 'SUCCESS' : 'FAILURE', title: state.requestTraces[0]?.status === 'RESERVED' ? 'Hold released; retry succeeded' : 'Hold released; retry failed', detail: state.requestTraces[0]?.reason ?? 'No retry result was recorded.' } };
+      return withAudit(state, makeEvent(input.clock, incident ? 'FAILURE' : 'RECOVERY', incident ? 'Flash-sale pressure enabled' : 'Hold released and retry sent', incident ? 'The incident now exercises request limits and resource contention.' : 'One hold was released and a new request ID retried the same resource. See the activity row for its result.', incident ? 'WARN' : 'SUCCESS'), makeLog(input.clock, 'INFO', 'Scenario runner', incident ? 'Step 2: flash-sale spike enabled.' : 'Step 3: released a hold and retried the resource.'));
     }
     case 'PLACE_ORDER': {
       const quantity = Math.max(1, Math.floor(action.quantity));
@@ -386,8 +446,11 @@ export function useSandboxEngine() {
   const injectFailure = useCallback((id: string, failureRate: number, latencyMs: number) => dispatch({ type: 'INJECT_FAILURE', id, failureRate, latencyMs }), []);
   const replayDlq = useCallback((id: string) => dispatch({ type: 'REPLAY_DLQ', id }), []);
   const setStock = useCallback((quantity: number) => dispatch({ type: 'SET_STOCK', quantity }), []);
-  const placeTestHold = useCallback(() => dispatch({ type: 'PLACE_TEST_HOLD' }), []);
-  const cancelHold = useCallback(() => dispatch({ type: 'CANCEL_HOLD' }), []);
+  const setResourceId = useCallback((resourceId: string) => dispatch({ type: 'SET_RESOURCE_ID', resourceId }), []);
+  const placeTestHold = useCallback((resourceId: string) => dispatch({ type: 'PLACE_TEST_HOLD', resourceId }), []);
+  const cancelHold = useCallback((resourceId: string) => dispatch({ type: 'CANCEL_HOLD', resourceId }), []);
+  const blockAllResources = useCallback(() => dispatch({ type: 'BLOCK_ALL_RESOURCES' }), []);
+  const unblockAllResources = useCallback(() => dispatch({ type: 'UNBLOCK_ALL_RESOURCES' }), []);
   const endRun = useCallback(() => dispatch({ type: 'END_RUN' }), []);
   const placeOrder = useCallback((side: 'BID' | 'ASK', price: number, quantity: number, ownerId: string) => dispatch({ type: 'PLACE_ORDER', side, price, quantity, ownerId }), []);
   const cancelOrder = useCallback((id: string) => dispatch({ type: 'CANCEL_ORDER', id }), []);
@@ -400,5 +463,5 @@ export function useSandboxEngine() {
     totalDlq: state.services.reduce((sum, svc) => sum + svc.dlqCount, 0),
   }), [state.orders, state.services]);
 
-  return { state, ...derived, startScenario, pauseSimulation, resetSimulation, advanceStep, setTrafficConfig, setService, injectFailure, replayDlq, setStock, placeTestHold, cancelHold, endRun, placeOrder, cancelOrder, matchOrders, settleTrade, dispatch };
+  return { state, ...derived, startScenario, pauseSimulation, resetSimulation, advanceStep, setTrafficConfig, setService, injectFailure, replayDlq, setStock, setResourceId, placeTestHold, cancelHold, blockAllResources, unblockAllResources, endRun, placeOrder, cancelOrder, matchOrders, settleTrade, dispatch };
 }
