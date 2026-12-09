@@ -16,6 +16,9 @@ Build a runnable ticket reservation backend that can be exercised under repeatab
 - Keep terms plain in the reviewer-facing shell. Prefer “reservation flow,” “failed-message queue,” and “stock check” where those are clearer than internal architecture labels.
 - Make admin holds target a named resource, show success or failure, prevent repeated holds on the same active resource, and distinguish held, booked, and available resources. Add a whole-pool block/unblock control.
 - Make recovery visibly release one held resource and retry it with a fresh request ID. Show the current event and let reviewers expand a scrollable request history.
+- Make each scenario step clickable. Step 3 opens a resource picker; if the reviewer has no admin hold yet, let them choose a free resource, hold it, then release and retry it as separate actions.
+- Keep live available, held, booked, and blocked stock counts beside the traffic slider so the inventory effect is visible while load runs.
+- In the run report, show pool-level tickets booked, whether and when stock ran out, sampled failures by resource ID, duplicate attempts, and admin-blocked examples. Label the resource table as a latest-60 request sample so it is not mistaken for a full backend audit.
 - Include simulated response time and failure details in the run report, plus side-by-side Go/Spring measurement fields marked **not measured** until real API load tests are connected.
 
 ## Backend milestone

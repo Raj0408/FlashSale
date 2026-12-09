@@ -156,6 +156,7 @@ export const createInitialState = (): SimulationState => {
     adminFeedback: null,
     processedRequestIds: [],
     clock: 0,
+    soldOutAt: null,
     seed: INITIAL_SEED,
   } satisfies SimulationState;
   return state;
@@ -214,6 +215,7 @@ export const tickSimulation = (input: SimulationState): SimulationState => {
     reserved: input.inventory.reserved + reserveDelta - settleDelta,
     sold: input.inventory.sold + settleDelta,
   };
+  const soldOutAt = input.soldOutAt ?? (input.inventory.available > 0 && inventory.available === 0 && inventory.sold > input.inventory.sold ? clock : null);
   const services = input.services.map((svc) => {
     if (svc.id === 'traffic-sim') return { ...svc, rps: requested, p95LatencyMs: 5, health: 'HEALTHY' as const };
     if (svc.id === 'redis-gatekeeper') return { ...svc, rps: accepted, p95LatencyMs: 8 + Math.round(rejected / 80), health: rejected > 0 ? 'DEGRADED' as const : 'HEALTHY' as const };
@@ -250,7 +252,7 @@ export const tickSimulation = (input: SimulationState): SimulationState => {
     resourceBlockedTotal: input.metrics.resourceBlockedTotal + requestTraces.filter((trace) => trace.status === 'BLOCKED').length,
     stockRejectedTotal: input.metrics.stockRejectedTotal + requestTraces.filter((trace) => trace.status === 'REJECTED' && trace.reason.includes('No free tickets')).length,
   };
-  let state: SimulationState = { ...input, services, inventory, metrics, requestTraces: [...requestTraces, ...input.requestTraces].slice(0, 60), clock, seed };
+  let state: SimulationState = { ...input, services, inventory, metrics, requestTraces: [...requestTraces, ...input.requestTraces].slice(0, 60), clock, soldOutAt, seed };
   if (rejected > 0) {
     state = withAudit(
       state,
@@ -380,31 +382,43 @@ export const reduceSimulation = (input: SimulationState, action: SimulationActio
       const next = Math.min(2, input.scenarioStep + 1);
       if (next === input.scenarioStep) return input;
       const incident = next === 1;
-      const recovery = next === 2;
-      let state: SimulationState = { ...input, scenarioStep: next, phase: incident ? 'INCIDENT' : 'RECOVERY', isScenarioActive: true, traffic: { ...input.traffic, running: true } };
+      let state: SimulationState = { ...input, scenarioStep: next, phase: incident ? 'INCIDENT' : 'RECOVERY', isScenarioActive: true, traffic: { ...input.traffic, running: incident || input.traffic.running } };
       state = {
         ...state,
         traffic: incident ? { ...state.traffic, targetRps: 1900, virtualUsers: 3600, botRatio: 42 } : { ...state.traffic, targetRps: 300, virtualUsers: 600, botRatio: 6 },
         services: state.services.map((svc) => svc.id === 'payment-authorizer' ? { ...svc, failureRate: incident ? 72 : 0, latencyMs: incident ? 2200 : 85 } : svc),
       };
-      if (recovery && state.inventory.reserved > 0) {
-        const retryResource = state.adminHeldResourceIds[0] ?? state.inventory.resourceId;
-        state = reduceSimulation(state, { type: 'CANCEL_HOLD' });
-        const retryId = `retry-${state.clock}-${state.metrics.requestsTotal + 1}`;
-        if (!state.allResourcesBlocked && state.inventory.available > 0) {
-          state = reduceSimulation(state, { type: 'RESERVE_REQUEST', requestId: retryId, quantity: 1 });
-          state = { ...state, metrics: { ...state.metrics, requestsTotal: state.metrics.requestsTotal + 1, admittedTotal: state.metrics.admittedTotal + 1 } };
-          const retryTrace: RequestTrace = { id: retryId, buyer: `buyer-retry-${state.metrics.releasedTotal}`, resource: retryResource, status: 'RESERVED', reason: 'Retry after release succeeded · new request key claimed the returned unit', timestamp: state.clock };
-          state = { ...state, requestTraces: [retryTrace, ...state.requestTraces].slice(0, 60) };
-          state = withAudit(state, makeEvent(state.clock, 'RECOVERY', 'Next buyer claimed released resource', `${retryResource} was released, then reserved by a new request.`, 'SUCCESS'), makeLog(state.clock, 'SUCCESS', 'Retry simulation', `New request ${retryId} claimed ${retryResource}.`));
-        } else {
-          const poolBlocked = state.allResourcesBlocked;
-          const retryTrace: RequestTrace = { id: retryId, buyer: `buyer-retry-${state.metrics.releasedTotal}`, resource: retryResource, status: poolBlocked ? 'BLOCKED' : 'REJECTED', reason: poolBlocked ? 'Retry stopped · the full resource pool is blocked by admin' : 'Retry stopped · no free tickets remain', timestamp: state.clock };
-          state = { ...state, metrics: { ...state.metrics, requestsTotal: state.metrics.requestsTotal + 1, admittedTotal: state.metrics.admittedTotal + 1, resourceBlockedTotal: state.metrics.resourceBlockedTotal + (poolBlocked ? 1 : 0), stockRejectedTotal: state.metrics.stockRejectedTotal + (poolBlocked ? 0 : 1) }, requestTraces: [retryTrace, ...state.requestTraces].slice(0, 60) };
-        }
+      return withAudit(state, makeEvent(input.clock, incident ? 'FAILURE' : 'RECOVERY', incident ? 'Flash-sale pressure enabled' : 'Recovery step opened', incident ? 'The incident now exercises request limits and resource contention.' : 'Choose an available ticket, hold it, then release and retry it with a fresh request ID.', incident ? 'WARN' : 'INFO'), makeLog(input.clock, 'INFO', 'Scenario runner', incident ? 'Step 2: flash-sale spike enabled.' : 'Step 3: recovery controls opened.'));
+    }
+    case 'SET_SCENARIO_STEP': {
+      const step = Math.max(0, Math.min(2, Math.floor(action.step)));
+      if (step === input.scenarioStep) return input;
+      const phase = step === 0 ? 'BASELINE' : step === 1 ? 'INCIDENT' : 'RECOVERY';
+      const traffic = step === 1
+        ? { ...input.traffic, targetRps: 1900, virtualUsers: 3600, botRatio: 42, running: true }
+        : step === 0
+          ? { ...input.traffic, targetRps: 240, virtualUsers: 480, botRatio: 8, running: false }
+          : input.traffic;
+      const services = input.services.map((svc) => svc.id === 'payment-authorizer'
+        ? { ...svc, failureRate: step === 1 ? 72 : 0, latencyMs: step === 1 ? 2200 : 85 }
+        : svc);
+      return withAudit({ ...input, scenarioStep: step, phase, traffic, services, isScenarioActive: step > 0 }, makeEvent(input.clock, 'SYSTEM', `Step ${step + 1} selected`, step === 0 ? 'Configure stock and watch normal requests.' : step === 1 ? 'Traffic spike selected. Watch ticket and request totals change.' : 'Recovery selected. Choose an available resource, hold it, then release and retry.', 'INFO'), makeLog(input.clock, 'INFO', 'Scenario runner', `Step ${step + 1} selected.`));
+    }
+    case 'RELEASE_AND_RETRY': {
+      const resourceId = action.resourceId.trim();
+      if (!input.adminHeldResourceIds.includes(resourceId)) return input;
+      let state = reduceSimulation(input, { type: 'CANCEL_HOLD', resourceId });
+      const retryId = `retry-${state.clock}-${state.metrics.requestsTotal + 1}`;
+      const canRetry = !state.allResourcesBlocked && state.inventory.available > 0;
+      const status: RequestTrace['status'] = canRetry ? 'RESERVED' : state.allResourcesBlocked ? 'BLOCKED' : 'REJECTED';
+      const reason = canRetry ? 'Admin hold released; a fresh request ID claimed the returned ticket.' : state.allResourcesBlocked ? 'Retry stopped because the full stock pool is blocked.' : 'Retry stopped because no free ticket remains.';
+      if (canRetry) {
+        state = { ...state, inventory: { ...state.inventory, available: state.inventory.available - 1, reserved: state.inventory.reserved + 1 }, processedRequestIds: [...state.processedRequestIds, retryId], metrics: { ...state.metrics, requestsTotal: state.metrics.requestsTotal + 1, admittedTotal: state.metrics.admittedTotal + 1, reservations: state.metrics.reservations + 1 } };
       }
-      if (recovery) state = { ...state, adminFeedback: { tone: state.requestTraces[0]?.status === 'RESERVED' ? 'SUCCESS' : 'FAILURE', title: state.requestTraces[0]?.status === 'RESERVED' ? 'Hold released; retry succeeded' : 'Hold released; retry failed', detail: state.requestTraces[0]?.reason ?? 'No retry result was recorded.' } };
-      return withAudit(state, makeEvent(input.clock, incident ? 'FAILURE' : 'RECOVERY', incident ? 'Flash-sale pressure enabled' : 'Hold released and retry sent', incident ? 'The incident now exercises request limits and resource contention.' : 'One hold was released and a new request ID retried the same resource. See the activity row for its result.', incident ? 'WARN' : 'SUCCESS'), makeLog(input.clock, 'INFO', 'Scenario runner', incident ? 'Step 2: flash-sale spike enabled.' : 'Step 3: released a hold and retried the resource.'));
+      const retryTrace: RequestTrace = { id: retryId, buyer: `buyer-retry-${state.metrics.releasedTotal}`, resource: resourceId, status, reason, timestamp: state.clock };
+      const metrics = { ...state.metrics, requestsTotal: canRetry ? state.metrics.requestsTotal : state.metrics.requestsTotal + 1, admittedTotal: canRetry ? state.metrics.admittedTotal : state.metrics.admittedTotal + 1, resourceBlockedTotal: state.metrics.resourceBlockedTotal + (status === 'BLOCKED' ? 1 : 0), stockRejectedTotal: state.metrics.stockRejectedTotal + (status === 'REJECTED' ? 1 : 0) };
+      state = { ...state, metrics, requestTraces: [retryTrace, ...state.requestTraces].slice(0, 60), adminFeedback: { tone: canRetry ? 'SUCCESS' : 'FAILURE', title: canRetry ? 'Released ticket claimed' : 'Retry could not claim ticket', detail: `${resourceId}: ${reason}`, resourceId } };
+      return { ...withAudit(state, makeEvent(state.clock, canRetry ? 'RECOVERY' : 'FAILURE', canRetry ? 'Buyer claimed released ticket' : 'Retry could not claim ticket', reason, canRetry ? 'SUCCESS' : 'WARN'), makeLog(state.clock, canRetry ? 'SUCCESS' : 'WARN', 'Recovery test', `${retryId}: ${reason}`)), invariant: invariantFor(state) };
     }
     case 'PLACE_ORDER': {
       const quantity = Math.max(1, Math.floor(action.quantity));
@@ -441,6 +455,8 @@ export function useSandboxEngine() {
   const pauseSimulation = useCallback(() => dispatch({ type: 'PAUSE' }), []);
   const resetSimulation = useCallback(() => dispatch({ type: 'RESET' }), []);
   const advanceStep = useCallback(() => dispatch({ type: 'ADVANCE_SCENARIO' }), []);
+  const setScenarioStep = useCallback((step: number) => dispatch({ type: 'SET_SCENARIO_STEP', step }), []);
+  const releaseAndRetry = useCallback((resourceId: string) => dispatch({ type: 'RELEASE_AND_RETRY', resourceId }), []);
   const setTrafficConfig = useCallback((patch: Partial<SimulationState['traffic']>) => dispatch({ type: 'SET_TRAFFIC', patch }), []);
   const setService = useCallback((id: string, patch: Partial<ServiceNodeConfig>) => dispatch({ type: 'SET_SERVICE', id, patch }), []);
   const injectFailure = useCallback((id: string, failureRate: number, latencyMs: number) => dispatch({ type: 'INJECT_FAILURE', id, failureRate, latencyMs }), []);
@@ -463,5 +479,5 @@ export function useSandboxEngine() {
     totalDlq: state.services.reduce((sum, svc) => sum + svc.dlqCount, 0),
   }), [state.orders, state.services]);
 
-  return { state, ...derived, startScenario, pauseSimulation, resetSimulation, advanceStep, setTrafficConfig, setService, injectFailure, replayDlq, setStock, setResourceId, placeTestHold, cancelHold, blockAllResources, unblockAllResources, endRun, placeOrder, cancelOrder, matchOrders, settleTrade, dispatch };
+  return { state, ...derived, startScenario, pauseSimulation, resetSimulation, advanceStep, setScenarioStep, releaseAndRetry, setTrafficConfig, setService, injectFailure, replayDlq, setStock, setResourceId, placeTestHold, cancelHold, blockAllResources, unblockAllResources, endRun, placeOrder, cancelOrder, matchOrders, settleTrade, dispatch };
 }

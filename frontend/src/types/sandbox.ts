@@ -168,6 +168,7 @@ export interface SimulationState {
   adminFeedback: AdminFeedback | null;
   processedRequestIds: string[];
   clock: number;
+  soldOutAt: number | null;
   seed: number;
 }
 
@@ -185,6 +186,8 @@ export type SimulationAction =
   | { type: 'UNBLOCK_ALL_RESOURCES' }
   | { type: 'END_RUN' }
   | { type: 'ADVANCE_SCENARIO' }
+  | { type: 'SET_SCENARIO_STEP'; step: number }
+  | { type: 'RELEASE_AND_RETRY'; resourceId: string }
   | { type: 'SET_TRAFFIC'; patch: Partial<TrafficConfig> }
   | { type: 'SET_SERVICE'; id: string; patch: Partial<ServiceNodeConfig> }
   | { type: 'INJECT_FAILURE'; id: string; failureRate: number; latencyMs: number }

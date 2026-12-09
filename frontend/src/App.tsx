@@ -31,7 +31,7 @@ export default function App() {
         <nav className="flex items-center gap-2" aria-label="Primary navigation"><button className={view === 'case-study' ? 'nav-active' : 'nav-button'} onClick={() => setView('case-study')}><BookOpen className="h-4 w-4" aria-hidden="true" /> Case study</button><button className={view === 'lab' ? 'nav-active' : 'nav-button'} onClick={() => setView('lab')}><Activity className="h-4 w-4" aria-hidden="true" /> Simulation lab</button></nav>
       </div>
     </header>
-    {view === 'case-study' ? <CaseStudy onLaunch={launch} /> : <LabExperience state={state} onTraffic={engine.setTrafficConfig} onStock={engine.setStock} onResourceId={engine.setResourceId} onStart={engine.startScenario} onAdvance={engine.advanceStep} onPause={engine.pauseSimulation} onReset={engine.resetSimulation} onPlaceHold={engine.placeTestHold} onCancelHold={engine.cancelHold} onBlockAll={engine.blockAllResources} onUnblockAll={engine.unblockAllResources} onEndRun={engine.endRun} />}
+    {view === 'case-study' ? <CaseStudy onLaunch={launch} /> : <LabExperience state={state} onTraffic={engine.setTrafficConfig} onStock={engine.setStock} onResourceId={engine.setResourceId} onStart={engine.startScenario} onAdvance={engine.advanceStep} onSetStep={engine.setScenarioStep} onReleaseRetry={engine.releaseAndRetry} onPause={engine.pauseSimulation} onReset={engine.resetSimulation} onPlaceHold={engine.placeTestHold} onCancelHold={engine.cancelHold} onBlockAll={engine.blockAllResources} onUnblockAll={engine.unblockAllResources} onEndRun={engine.endRun} />}
     <div aria-live="polite" className="sr-only">{lastEvent.title}: {lastEvent.detail}</div>
   </div>;
 }
