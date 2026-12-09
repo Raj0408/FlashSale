@@ -1,0 +1,38 @@
+# FlashSale Systems Lab — Project Plan
+
+## Objective
+
+Build a runnable ticket reservation backend that can be exercised under repeatable load. Go is the primary implementation; Spring Boot implements the same reservation API as a comparison. The UI should help a reviewer understand contention, request outcomes, and inventory correctness, then show benchmark evidence once real services are connected.
+
+## Current milestone: make contention legible
+
+- Rework the simulation lab so the first screen explains the experiment: buyers compete for limited tickets, one request gets a reservation, duplicate or over-capacity requests do not, and an expired hold becomes available again.
+- Provide clear steps: **Watch normal traffic → Make buyers compete → Release a hold and retry**.
+- Put traffic controls beside the experiment and show a request sample with request ID, buyer, ticket, status, and outcome reason.
+- Keep simulated rows, counters, events, and topology values visibly labeled. The current UI is not connected to a backend and does not measure throughput.
+
+## Backend milestone
+
+- Implement matching `POST /reservations` contracts in Go and Spring Boot, including request idempotency, bounded stock, and explicit errors.
+- Use Redis for the atomic reservation and request-key path; use Postgres for durable orders and audit records. Define recovery behavior for partial writes before claiming cross-store correctness.
+- Run both services against equivalent configurations and isolated/reset data. Capture workload settings, throughput, latency percentiles, errors, and inventory reconciliation.
+- Use actual request IDs and reservation events to power the UI trace; replace simulated telemetry with run-attributed backend measurements.
+
+## Interview proof and counter-questions
+
+Be ready to explain:
+
+- How concurrent requests reserve stock without overselling, and what atomic operation enforces that.
+- What an idempotency key protects against and how retries return the original result.
+- What happens if Redis accepts a hold but Postgres cannot persist the order, or if checkout times out after acquiring a hold.
+- How holds expire, how inventory is released, and how duplicate or delayed events are handled.
+- Which load profile, machine, service limits, and data shape produced each benchmark; where the bottleneck appeared.
+- Why Go and Spring Boot results are comparable, and what the test does not establish about production capacity.
+
+## Acceptance criteria
+
+- A reviewer can increase request load and immediately see multiple buyers contend for the same ticket, plus confirmed, duplicate, waiting, rejected, and released outcomes.
+- The displayed inventory remains internally consistent as requests reserve, confirm, and release stock.
+- Both backend implementations pass the same concurrency and idempotency contract tests before performance comparison.
+- Benchmark results are reproducible, attributed to the run configuration, and presented as measured results rather than universal capacity claims.
+- UI simulation data is never presented as live backend telemetry.

@@ -1,28 +1,50 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
-  body {
-    @apply bg-slate-950 text-slate-100 overflow-hidden;
-  }
+  :root { font-family: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif; color: #0f172a; background: #f7f8fc; font-synthesis: none; text-rendering: optimizeLegibility; }
+  body { @apply m-0 min-w-[320px] bg-[#f7f8fc] antialiased; }
+  button, input { font: inherit; }
+  button:focus-visible, input:focus-visible { @apply outline-none ring-2 ring-indigo-500 ring-offset-2 ring-offset-white; }
+  .font-mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
 }
 
-/* Custom React Flow dark theme overrides */
-.react-flow__node {
-  border: none !important;
-  background: transparent !important;
-  padding: 0 !important;
+@layer components {
+  .eyebrow { @apply inline-flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.16em]; }
+  .nav-button, .nav-active { @apply inline-flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-medium transition-colors; }
+  .nav-button { @apply text-slate-500 hover:bg-white hover:text-slate-900; }
+  .nav-active { @apply bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200; }
+  .button-primary, .button-secondary, .button-small { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50; }
+  .button-primary { @apply bg-indigo-600 text-white shadow-lg shadow-indigo-200 hover:bg-indigo-700; }
+  .button-secondary { @apply border border-slate-200 bg-white text-slate-700 shadow-sm hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700; }
+  .button-small { @apply min-h-8 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs text-indigo-700 hover:bg-indigo-100; }
+  .metric-card { @apply flex min-w-0 items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm; }
+  .metric-icon { @apply grid h-9 w-9 shrink-0 place-items-center rounded-xl; }
+  .metric-icon.indigo { @apply bg-indigo-50 text-indigo-600; }
+  .metric-icon.emerald { @apply bg-emerald-50 text-emerald-600; }
+  .metric-icon.amber { @apply bg-amber-50 text-amber-600; }
+  .metric-icon.rose { @apply bg-rose-50 text-rose-600; }
+  .status-pill { @apply rounded-full border px-2 py-1 font-mono text-[10px] font-semibold; }
+  .status-pill.healthy { @apply border-emerald-200 bg-emerald-50 text-emerald-700; }
+  .status-pill.degraded { @apply border-amber-200 bg-amber-50 text-amber-700; }
+  .status-pill.failing { @apply border-rose-200 bg-rose-50 text-rose-700; }
+  .field-label { @apply flex flex-col gap-2 text-xs font-medium text-slate-500; }
+  .field-dark { @apply rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white placeholder:text-slate-500; }
+  .tab, .tab-active, .tab-light, .tab-active-light { @apply inline-flex min-h-9 items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold transition-colors; }
+  .tab { @apply text-slate-400 hover:text-white; }
+  .tab-active { @apply bg-indigo-500 text-white; }
+  .tab-light { @apply text-slate-500 hover:bg-slate-50 hover:text-slate-900; }
+  .tab-active-light { @apply bg-indigo-600 text-white shadow-sm; }
+  .live-dot { @apply inline-flex items-center gap-2 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-2.5 py-1 font-mono text-[10px] text-emerald-300; }
+  .live-dot span { @apply h-1.5 w-1.5 rounded-full bg-emerald-400; }
 }
 
-.react-flow__controls {
-  @apply bg-slate-900 border border-slate-800 rounded-lg overflow-hidden shadow-xl;
-}
+.react-flow__controls { @apply overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-xl; }
+.react-flow__controls-button { @apply border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 !important; }
+.react-flow__minimap { @apply overflow-hidden rounded-xl border border-slate-700 !important; }
+.react-flow__edge-text { paint-order: stroke; stroke: #0f172a; stroke-width: 4px; stroke-linecap: round; stroke-linejoin: round; }
 
-.react-flow__controls-button {
-  @apply bg-slate-900 border-b border-slate-800 text-slate-300 hover:bg-slate-800 fill-current !important;
-}
-
-.react-flow__minimap {
-  @apply bg-slate-900/90 border border-slate-800 rounded-lg !important;
-}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 0.01ms !important; } }

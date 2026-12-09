@@ -3,6 +3,7 @@
 **/dist/
 **/dist-ssr/
 **/.vite/
+**/.test-dist/
 **/*.local
 **/*.tsbuildinfo
 

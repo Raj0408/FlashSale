@@ -1,362 +1,381 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useReducer } from 'react';
 import {
-  ServiceNodeConfig,
-  TrafficConfig,
-  InvariantState,
-  OrderBookEntry,
-  TradeExecution,
+  CircuitState,
+  InvariantResult,
+  LedgerEntry,
+  MarketOrder,
+  OwnershipRecord,
   SandboxLog,
+  ServiceNodeConfig,
+  SimulationAction,
+  SimulationEvent,
+  SimulationState,
+  RequestTrace,
+  TradeExecution,
 } from '../types/sandbox';
 
-const INITIAL_STOCK = 1000;
-const INITIAL_CASH = 5000000; // ₹50,00,000
-
-const INITIAL_SERVICES: ServiceNodeConfig[] = [
+export const SCENARIO_STEPS = [
   {
-    id: 'traffic-sim',
-    name: 'Traffic & Bot Simulator',
-    subtitle: 'k6 Virtual Users',
-    mode: 'CORE',
-    failureRate: 0,
-    latencyMs: 5,
-    concurrency: 64,
-    circuitState: 'CLOSED',
-    queueBacklog: 0,
-    dlqCount: 0,
-    rps: 0,
-    p95LatencyMs: 5,
-    position: { x: 40, y: 180 },
+    id: 'baseline' as const,
+    eyebrow: 'STEP 1 · WATCH NORMAL TRAFFIC',
+    title: 'A few buyers request seats',
+    description: 'Start the run and watch each request claim a short stock hold before checkout confirms it.',
+    outcome: 'See the normal path: request → hold → confirmation.',
   },
   {
-    id: 'redis-gatekeeper',
-    name: 'Redis Gatekeeper',
-    subtitle: 'Token Bucket + Lua Stock',
-    mode: 'CORE',
-    failureRate: 0,
-    latencyMs: 2,
-    concurrency: 64,
-    circuitState: 'CLOSED',
-    queueBacklog: 0,
-    dlqCount: 0,
-    rps: 0,
-    p95LatencyMs: 2,
-    position: { x: 320, y: 180 },
+    id: 'incident' as const,
+    eyebrow: 'STEP 2 · MAKE THEM COMPETE',
+    title: 'Thousands hit the same seats',
+    description: 'Raise traffic. Many buyers now contend for one seat; one request gets the hold, duplicates are rejected, and capacity pressure is visible.',
+    outcome: 'Watch one winner, rejected duplicates, and requests waiting behind capacity.',
   },
   {
-    id: 'saga-orchestrator',
-    name: 'Saga Orchestrator',
-    subtitle: 'Flash-Sale Checkout',
-    mode: 'CORE',
-    failureRate: 0,
-    latencyMs: 18,
-    concurrency: 32,
-    circuitState: 'CLOSED',
-    queueBacklog: 0,
-    dlqCount: 0,
-    rps: 0,
-    p95LatencyMs: 18,
-    position: { x: 600, y: 180 },
-  },
-  {
-    id: 'postgres-ledger',
-    name: 'PostgreSQL Ledger',
-    subtitle: 'ACID Double-Entry + Outbox',
-    mode: 'CORE',
-    failureRate: 0,
-    latencyMs: 12,
-    concurrency: 32,
-    circuitState: 'CLOSED',
-    queueBacklog: 0,
-    dlqCount: 0,
-    rps: 0,
-    p95LatencyMs: 12,
-    position: { x: 600, y: 380 },
-  },
-  {
-    id: 'secondary-exchange',
-    name: 'Secondary Exchange',
-    subtitle: 'Price-Time Order Book',
-    mode: 'CORE',
-    failureRate: 0,
-    latencyMs: 8,
-    concurrency: 16,
-    circuitState: 'CLOSED',
-    queueBacklog: 0,
-    dlqCount: 0,
-    rps: 0,
-    p95LatencyMs: 8,
-    position: { x: 320, y: 380 },
-  },
-  {
-    id: 'svc-billing',
-    name: 'Billing Service',
-    subtitle: 'Sync Payment Capture',
-    mode: 'SYNC',
-    failureRate: 0,
-    latencyMs: 45,
-    concurrency: 16,
-    circuitState: 'CLOSED',
-    queueBacklog: 0,
-    dlqCount: 0,
-    rps: 0,
-    p95LatencyMs: 45,
-    position: { x: 900, y: 80 },
-  },
-  {
-    id: 'svc-notification',
-    name: 'Notification Worker',
-    subtitle: 'Redis Streams Consumer',
-    mode: 'ASYNC',
-    failureRate: 0,
-    latencyMs: 30,
-    concurrency: 8,
-    circuitState: 'CLOSED',
-    queueBacklog: 0,
-    dlqCount: 0,
-    rps: 0,
-    p95LatencyMs: 30,
-    position: { x: 900, y: 290 },
+    id: 'recovery' as const,
+    eyebrow: 'STEP 3 · RELEASE AND TRY AGAIN',
+    title: 'An expired hold frees the seat',
+    description: 'A checkout times out. Its temporary hold is released, so a waiting buyer can retry; then check that stock still reconciles.',
+    outcome: 'See the hold release, the next attempt, and the final stock check.',
   },
 ];
 
-export function useSandboxEngine() {
-  const [services, setServices] = useState<ServiceNodeConfig[]>(INITIAL_SERVICES);
-  const [traffic, setTraffic] = useState<TrafficConfig>({
-    targetRps: 250,
-    virtualUsers: 500,
-    botRatio: 20,
-    exchangeBotsEnabled: true,
-    running: true,
-  });
+const INITIAL_STOCK = 1000;
+const INITIAL_CASH = 5000000;
+const INITIAL_SEED = 1447;
 
-  const [invariants, setInvariants] = useState<InvariantState>({
-    initialStock: INITIAL_STOCK,
-    available: INITIAL_STOCK,
-    reserved: 0,
-    sold: 0,
-    inEscrow: 0,
-    initialCash: INITIAL_CASH,
-    totalWalletCash: INITIAL_CASH,
-    driftDetected: false,
-  });
+const service = (
+  id: string,
+  name: string,
+  subtitle: string,
+  mode: ServiceNodeConfig['mode'],
+  position: { x: number; y: number },
+  latencyMs: number,
+  concurrency: number,
+): ServiceNodeConfig => ({
+  id,
+  name,
+  subtitle,
+  mode,
+  failureRate: 0,
+  latencyMs,
+  concurrency,
+  circuitState: 'CLOSED',
+  queueBacklog: 0,
+  dlqCount: 0,
+  rps: 0,
+  p95LatencyMs: latencyMs,
+  health: 'HEALTHY',
+  position,
+});
 
-  const [bids, setBids] = useState<OrderBookEntry[]>([
-    { id: 'b1', price: 4950, quantity: 3, total: 14850 },
-    { id: 'b2', price: 4900, quantity: 5, total: 24500 },
-    { id: 'b3', price: 4820, quantity: 2, total: 9640 },
-  ]);
+const initialServices = (): ServiceNodeConfig[] => [
+  service('traffic-sim', 'Traffic simulator', 'Virtual users + bot pressure', 'CORE', { x: 30, y: 180 }, 5, 64),
+  service('redis-gatekeeper', 'Redis gatekeeper', 'Token bucket + atomic stock', 'CORE', { x: 300, y: 180 }, 8, 64),
+  service('saga-orchestrator', 'Saga checkout', 'Reserve → pay → confirm', 'CORE', { x: 570, y: 180 }, 24, 32),
+  service('postgres-ledger', 'Inventory ledger', 'ACID ownership + audit', 'CORE', { x: 840, y: 180 }, 18, 32),
+  service('payment-authorizer', 'Payment authorizer', 'Sync circuit-protected step', 'SYNC', { x: 570, y: 500 }, 85, 16),
+  service('ticket-notifier', 'Ticket notifier', 'Async stream consumer', 'ASYNC', { x: 840, y: 500 }, 160, 12),
+];
 
-  const [asks, setAsks] = useState<OrderBookEntry[]>([
-    { id: 'a1', price: 5050, quantity: 2, total: 10100 },
-    { id: 'a2', price: 5120, quantity: 4, total: 20480 },
-    { id: 'a3', price: 5250, quantity: 6, total: 31500 },
-  ]);
+const makeLog = (clock: number, level: SandboxLog['level'], source: string, message: string): SandboxLog => ({
+  id: `${clock}-${source}-${message.slice(0, 8)}`,
+  timestamp: `T+${String(Math.floor(clock / 1000)).padStart(2, '0')}s`,
+  level,
+  source,
+  message,
+});
 
-  const [trades, setTrades] = useState<TradeExecution[]>([]);
-  const [logs, setLogs] = useState<SandboxLog[]>([
-    {
-      id: 'init-1',
-      timestamp: new Date().toLocaleTimeString(),
-      level: 'SUCCESS',
-      source: 'InvariantAuditor',
-      message: 'System initialized. 1,000 items & ₹50,00,000 ledger verified (0 DRIFT).',
-    },
-  ]);
+const makeEvent = (
+  clock: number,
+  kind: SimulationEvent['kind'],
+  title: string,
+  detail: string,
+  severity: SimulationEvent['severity'],
+): SimulationEvent => ({
+  id: `${clock}-${kind}-${title}`,
+  kind,
+  title,
+  detail,
+  timestamp: clock,
+  severity,
+});
 
-  const pushLog = useCallback((level: SandboxLog['level'], source: string, message: string) => {
-    setLogs((prev) => [
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        timestamp: new Date().toLocaleTimeString(),
-        level,
-        source,
-        message,
-      },
-      ...prev.slice(0, 49),
-    ]);
-  }, []);
-
-  const updateService = useCallback((id: string, patch: Partial<ServiceNodeConfig>) => {
-    setServices((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
-  }, []);
-
-  const addService = useCallback(
-    (name: string, mode: 'SYNC' | 'ASYNC') => {
-      const id = `svc-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36).slice(-3)}`;
-      const count = services.filter((s) => s.mode === mode).length;
-      const newNode: ServiceNodeConfig = {
-        id,
-        name,
-        subtitle: mode === 'SYNC' ? 'Sync Saga Step' : 'Redis Streams Consumer',
-        mode,
-        failureRate: 0,
-        latencyMs: mode === 'SYNC' ? 40 : 25,
-        concurrency: mode === 'SYNC' ? 16 : 8,
-        circuitState: 'CLOSED',
-        queueBacklog: 0,
-        dlqCount: 0,
-        rps: 0,
-        p95LatencyMs: mode === 'SYNC' ? 40 : 25,
-        position: {
-          x: 900 + (count % 2) * 30,
-          y: mode === 'SYNC' ? 80 + count * 170 : 290 + count * 170,
-        },
-      };
-      setServices((prev) => [...prev, newNode]);
-      pushLog('INFO', 'Topology', `Registered dynamic ${mode} service: ${name} (zero-restart).`);
-    },
-    [services, pushLog],
-  );
-
-  const replayDlq = useCallback(
-    (id: string) => {
-      setServices((prev) =>
-        prev.map((s) => {
-          if (s.id !== id) return s;
-          pushLog('SUCCESS', s.name, `Replaying ${s.dlqCount} DLQ messages back into stream.`);
-          return {
-            ...s,
-            queueBacklog: s.queueBacklog + s.dlqCount,
-            dlqCount: 0,
-          };
-        }),
-      );
-    },
-    [pushLog],
-  );
-
-  const resetInventory = useCallback(() => {
-    setInvariants({
-      initialStock: INITIAL_STOCK,
-      available: INITIAL_STOCK,
-      reserved: 0,
-      sold: 0,
-      inEscrow: 0,
-      initialCash: INITIAL_CASH,
-      totalWalletCash: INITIAL_CASH,
-      driftDetected: false,
-    });
-    pushLog('INFO', 'System', 'Reset inventory to 1,000 AVAILABLE units.');
-  }, [pushLog]);
-
-  // Simulation tick every 500ms
-  useEffect(() => {
-    if (!traffic.running) return;
-
-    const timer = setInterval(() => {
-      setServices((prevServices) => {
-        const effectiveRps = Math.round(traffic.targetRps * (1 - traffic.botRatio / 140));
-        const syncServices = prevServices.filter((s) => s.mode === 'SYNC');
-        const syncFailing = syncServices.some((s) => s.failureRate >= 50 || s.circuitState === 'OPEN');
-
-        return prevServices.map((svc) => {
-          if (svc.id === 'traffic-sim') {
-            return { ...svc, rps: traffic.targetRps };
-          }
-          if (svc.id === 'redis-gatekeeper') {
-            return { ...svc, rps: effectiveRps, p95LatencyMs: 2 + Math.round(traffic.targetRps / 500) };
-          }
-          if (svc.id === 'saga-orchestrator') {
-            const maxSyncLatency = syncServices.reduce((acc, s) => Math.max(acc, s.latencyMs), 15);
-            return {
-              ...svc,
-              rps: Math.round(effectiveRps * 0.35),
-              p95LatencyMs: syncFailing ? 25 : maxSyncLatency + 10,
-            };
-          }
-          if (svc.id === 'postgres-ledger') {
-            return { ...svc, rps: Math.round(effectiveRps * 0.35) };
-          }
-          if (svc.id === 'secondary-exchange') {
-            return { ...svc, rps: traffic.exchangeBotsEnabled ? Math.round(traffic.targetRps * 0.15) : 0 };
-          }
-          if (svc.mode === 'SYNC') {
-            const nextCircuit =
-              svc.failureRate >= 50 ? 'OPEN' : svc.failureRate >= 25 ? 'HALF_OPEN' : 'CLOSED';
-            return {
-              ...svc,
-              rps: nextCircuit === 'OPEN' ? 0 : Math.round(effectiveRps * 0.35),
-              circuitState: nextCircuit,
-              p95LatencyMs: svc.latencyMs + Math.round(Math.random() * 8),
-            };
-          }
-          if (svc.mode === 'ASYNC') {
-            const incoming = Math.max(1, Math.round(effectiveRps * 0.08));
-            const capacity = Math.max(1, Math.round((svc.concurrency * 1000) / Math.max(10, svc.latencyMs)));
-            const failCount = Math.round((incoming * svc.failureRate) / 100);
-            const succeeded = Math.min(incoming - failCount + svc.queueBacklog, capacity);
-            const nextBacklog = Math.max(0, svc.queueBacklog + incoming - failCount - succeeded);
-            const nextDlq = svc.dlqCount + Math.floor(failCount * 0.4);
-
-            return {
-              ...svc,
-              rps: succeeded,
-              queueBacklog: nextBacklog,
-              dlqCount: nextDlq,
-              p95LatencyMs: svc.latencyMs + Math.round(nextBacklog * 1.5),
-            };
-          }
-          return svc;
-        });
-      });
-
-      // Update inventory state machine while strictly preserving Initial_Stock == Available + Reserved + Sold + In_Escrow
-      setInvariants((prev) => {
-        if (prev.available <= 0 && prev.reserved <= 0) return prev;
-        const reserveDelta = Math.min(prev.available, Math.max(0, Math.round(traffic.targetRps / 120)));
-        const settleDelta = Math.min(prev.reserved + reserveDelta, Math.max(0, Math.round(reserveDelta * 0.8)));
-        const escrowDelta =
-          traffic.exchangeBotsEnabled && prev.sold > 10 ? Math.min(2, Math.floor(Math.random() * 3)) : 0;
-
-        const nextAvailable = prev.available - reserveDelta;
-        const nextReserved = prev.reserved + reserveDelta - settleDelta;
-        const nextSold = prev.sold + settleDelta - escrowDelta;
-        const nextEscrow = prev.inEscrow + escrowDelta;
-
-        const sum = nextAvailable + nextReserved + nextSold + nextEscrow;
-        return {
-          ...prev,
-          available: nextAvailable,
-          reserved: nextReserved,
-          sold: nextSold,
-          inEscrow: nextEscrow,
-          driftDetected: sum !== prev.initialStock || prev.totalWalletCash !== prev.initialCash,
-        };
-      });
-
-      // Simulate secondary exchange trades
-      if (traffic.exchangeBotsEnabled && Math.random() > 0.45) {
-        const execPrice = 4980 + Math.round(Math.random() * 80);
-        const qty = 1 + Math.floor(Math.random() * 2);
-        setTrades((prev) => [
-          {
-            id: `tr-${Date.now().toString(36)}`,
-            price: execPrice,
-            quantity: qty,
-            timestamp: new Date().toLocaleTimeString(),
-            buyer: `usr_${Math.floor(100 + Math.random() * 899)}`,
-            seller: `usr_${Math.floor(100 + Math.random() * 899)}`,
-          },
-          ...prev.slice(0, 14),
-        ]);
-      }
-    }, 500);
-
-    return () => clearInterval(timer);
-  }, [traffic]);
-
+const invariantFor = (state: Pick<SimulationState, 'inventory' | 'ledger' | 'ownership'>): InvariantResult => {
+  const { inventory, ledger, ownership } = state;
+  const inventoryBalanced = inventory.initialStock === inventory.available + inventory.reserved + inventory.sold + inventory.escrow;
+  const ledgerTotal = ledger.reduce((sum, entry) => sum + (entry.direction === 'CREDIT' ? entry.amount : -entry.amount), 0);
+  const ledgerBalanced = ledgerTotal === 0;
+  const duplicateOwnership = ownership.some((record) => record.quantity < 0);
+  const driftDetected = !inventoryBalanced || !ledgerBalanced || duplicateOwnership;
   return {
-    services,
-    traffic,
-    setTraffic,
-    invariants,
-    bids,
-    asks,
-    trades,
-    logs,
-    updateService,
-    addService,
-    replayDlq,
-    resetInventory,
+    inventoryBalanced,
+    ledgerBalanced,
+    duplicateOwnership,
+    driftDetected,
+    message: driftDetected ? 'Invariant drift detected — inspect the audit trail.' : 'Inventory and ledger invariants verified.',
   };
+};
+
+const baseLedger = (): LedgerEntry[] => [
+  { id: 'seed-debit', account: 'system-reserve', direction: 'DEBIT', amount: 0, currency: 'INR', description: 'Simulation ledger opened', timestamp: 0 },
+  { id: 'seed-credit', account: 'system-reserve', direction: 'CREDIT', amount: 0, currency: 'INR', description: 'Simulation ledger opened', timestamp: 0 },
+];
+
+const baseOrders = (): MarketOrder[] => [
+  { id: 'bid-demo-01', side: 'BID', price: 5100, quantity: 4, remaining: 4, ownerId: 'buyer-01', createdAt: 1 },
+  { id: 'bid-demo-02', side: 'BID', price: 5050, quantity: 3, remaining: 3, ownerId: 'buyer-02', createdAt: 2 },
+  { id: 'ask-demo-01', side: 'ASK', price: 4950, quantity: 2, remaining: 2, ownerId: 'seller-01', createdAt: 3 },
+  { id: 'ask-demo-02', side: 'ASK', price: 5000, quantity: 2, remaining: 2, ownerId: 'seller-02', createdAt: 4 },
+];
+
+const baseOwnership = (): OwnershipRecord[] => [
+  { ownerId: 'seller-01', quantity: 14 },
+  { ownerId: 'seller-02', quantity: 10 },
+  { ownerId: 'buyer-01', quantity: 0 },
+  { ownerId: 'buyer-02', quantity: 0 },
+];
+
+export const createInitialState = (): SimulationState => {
+  const state = {
+    services: initialServices(),
+    traffic: { targetRps: 240, virtualUsers: 480, botRatio: 8, running: false },
+    inventory: { initialStock: INITIAL_STOCK, available: 946, reserved: 22, sold: 32, escrow: 0, unitPrice: 5000 },
+    orders: baseOrders(),
+    trades: [],
+    ownership: baseOwnership(),
+    ledger: baseLedger(),
+    events: [makeEvent(0, 'SYSTEM', 'Simulation ready', '1,000 tickets loaded. The conservation invariant is active.', 'SUCCESS')],
+    requestTraces: [],
+    logs: [makeLog(0, 'SUCCESS', 'Invariant auditor', '1,000 tickets loaded · stock invariant verified.')],
+    metrics: { requestedRps: 0, acceptedRps: 0, rejectedRps: 0, p95LatencyMs: 24, reservations: 22, completedOrders: 32, dlqMessages: 0 },
+    invariant: { inventoryBalanced: true, ledgerBalanced: true, duplicateOwnership: false, driftDetected: false, message: 'Inventory and ledger invariants verified.' },
+    phase: 'BASELINE' as const,
+    scenarioStep: 0,
+    isScenarioActive: false,
+    processedRequestIds: [],
+    clock: 0,
+    seed: INITIAL_SEED,
+  } satisfies SimulationState;
+  return state;
+};
+
+const nextSeed = (seed: number) => (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+
+const append = <T,>(items: T[], next: T, limit = 80) => [next, ...items].slice(0, limit);
+
+const withAudit = (state: SimulationState, event: SimulationEvent, log: SandboxLog): SimulationState => ({
+  ...state,
+  events: append(state.events, event),
+  logs: append(state.logs, log, 100),
+});
+
+const serviceHealth = (svc: ServiceNodeConfig): ServiceNodeConfig['health'] => {
+  if (svc.circuitState === 'OPEN' || svc.failureRate >= 50 || svc.rps > svc.concurrency * 24) return 'FAILING';
+  if (svc.failureRate > 10 || svc.queueBacklog > 10 || svc.dlqCount > 0) return 'DEGRADED';
+  return 'HEALTHY';
+};
+
+export const tickSimulation = (input: SimulationState): SimulationState => {
+  if (!input.traffic.running) return input;
+  const clock = input.clock + 500;
+  const seed = nextSeed(input.seed);
+  const requested = input.traffic.targetRps;
+  const botRejects = Math.round(requested * (input.traffic.botRatio / 100) * 0.45);
+  const capacity = 860;
+  const accepted = Math.min(Math.max(0, requested - botRejects), capacity);
+  const rejected = Math.max(0, requested - accepted);
+  const traceCount = requested >= 1000 ? 10 : Math.max(4, Math.min(8, Math.ceil(requested / 80)));
+  const resources = ['Section A · Seat 12', 'Section A · Seat 12', 'Section A · Seat 12', 'Section A · Seat 12', 'Section A · Seat 13', 'Section B · Seat 04', 'Section A · Seat 12', 'Section C · Seat 08', 'Section A · Seat 12', 'Section B · Seat 04'];
+  const requestTraces: RequestTrace[] = Array.from({ length: traceCount }, (_, index) => {
+    const resource = resources[index];
+    const isContended = resource === 'Section A · Seat 12';
+    const isWinner = index === 0 || !isContended && index % 3 === 0;
+    const isDuplicate = isContended && !isWinner;
+    const isCapacityReject = !isWinner && !isDuplicate && rejected > 0;
+    const status: RequestTrace['status'] = isWinner ? input.phase === 'INCIDENT' && index === 0 && seed % 4 === 0 ? 'WAITING' : 'CONFIRMED'
+        : isDuplicate ? 'DUPLICATE' : isCapacityReject ? 'REJECTED' : 'RESERVED';
+    const reason = status === 'CONFIRMED' ? 'Atomic hold won · checkout confirmed'
+      : status === 'WAITING' ? 'Payment step waiting · stock hold active'
+          : status === 'DUPLICATE' ? 'Seat already held by an earlier request'
+            : status === 'REJECTED' ? 'Admission limit reached · retry after backoff'
+              : 'Request queued for stock check';
+    return { id: `req-${clock}-${index + 1}`, buyer: `buyer-${String((seed + index * 17) % 999).padStart(3, '0')}`, resource, status, reason, timestamp: clock - index * 18 };
+  });
+  const reserveDelta = Math.min(input.inventory.available, Math.max(0, Math.floor(accepted / 90)));
+  const settleDelta = Math.min(input.inventory.reserved + reserveDelta, Math.max(0, Math.floor(accepted / 150)));
+  const inventory = {
+    ...input.inventory,
+    available: input.inventory.available - reserveDelta,
+    reserved: input.inventory.reserved + reserveDelta - settleDelta,
+    sold: input.inventory.sold + settleDelta,
+  };
+  const services = input.services.map((svc) => {
+    if (svc.id === 'traffic-sim') return { ...svc, rps: requested, p95LatencyMs: 5, health: 'HEALTHY' as const };
+    if (svc.id === 'redis-gatekeeper') return { ...svc, rps: accepted, p95LatencyMs: 8 + Math.round(rejected / 80), health: rejected > 0 ? 'DEGRADED' as const : 'HEALTHY' as const };
+    if (svc.id === 'saga-orchestrator') return { ...svc, rps: Math.round(accepted * 0.72), p95LatencyMs: 28 + Math.round(rejected / 25), health: rejected > 80 ? 'DEGRADED' as const : 'HEALTHY' as const };
+    if (svc.id === 'postgres-ledger') return { ...svc, rps: Math.round(accepted * 0.48), p95LatencyMs: 22 + Math.round(rejected / 35), health: rejected > 150 ? 'DEGRADED' as const : 'HEALTHY' as const };
+    if (svc.mode === 'SYNC') {
+      const circuitState: CircuitState = svc.failureRate >= 50 ? 'OPEN' : svc.failureRate >= 25 ? 'HALF_OPEN' : 'CLOSED';
+      return { ...svc, rps: circuitState === 'OPEN' ? 0 : Math.round(accepted * 0.34), circuitState, p95LatencyMs: svc.latencyMs + Math.round((seed % 13)), health: serviceHealth({ ...svc, circuitState }) };
+    }
+    const incoming = Math.max(0, Math.round(accepted * 0.1));
+    const capacityPerTick = Math.max(1, Math.round((svc.concurrency * 1000) / Math.max(25, svc.latencyMs)));
+    const failures = Math.round((incoming * svc.failureRate) / 100);
+    const completed = Math.min(incoming - failures + svc.queueBacklog, capacityPerTick);
+    const queueBacklog = Math.max(0, svc.queueBacklog + incoming - failures - completed);
+    const dlqCount = svc.dlqCount + Math.floor(failures * 0.35);
+    return { ...svc, rps: completed, queueBacklog, dlqCount, p95LatencyMs: svc.latencyMs + queueBacklog * 2, health: serviceHealth({ ...svc, queueBacklog, dlqCount }) };
+  });
+  const dlqMessages = services.reduce((sum, svc) => sum + svc.dlqCount, 0);
+  const metrics = {
+    requestedRps: requested,
+    acceptedRps: accepted,
+    rejectedRps: rejected,
+    p95LatencyMs: Math.max(...services.map((svc) => svc.p95LatencyMs)),
+    reservations: input.metrics.reservations + reserveDelta,
+    completedOrders: input.metrics.completedOrders + settleDelta,
+    dlqMessages,
+  };
+  let state: SimulationState = { ...input, services, inventory, metrics, requestTraces: [...requestTraces, ...input.requestTraces].slice(0, 60), clock, seed };
+  if (rejected > 0) {
+    state = withAudit(
+      state,
+      makeEvent(clock, 'TRAFFIC', 'Gatekeeper applied backpressure', `${rejected} requests rejected or rate-limited before checkout.`, rejected > 200 ? 'ERROR' : 'WARN'),
+      makeLog(clock, rejected > 200 ? 'ERROR' : 'WARN', 'Redis gatekeeper', `${rejected} requests rejected · capacity protected.`),
+    );
+  }
+  if (reserveDelta > 0) {
+    state = withAudit(state, makeEvent(clock, 'RESERVATION', 'Atomic reservation committed', `${reserveDelta} tickets moved from available to reserved.`, 'SUCCESS'), makeLog(clock, 'SUCCESS', 'Inventory ledger', `${reserveDelta} ticket reservations committed.`));
+  }
+  if (services.some((svc) => svc.circuitState === 'OPEN')) {
+    state = withAudit(state, makeEvent(clock, 'FAILURE', 'Circuit protection active', 'A failing synchronous dependency is isolated from the checkout saga.', 'ERROR'), makeLog(clock, 'ERROR', 'Payment authorizer', '503 circuit OPEN · checkout protected.'));
+  }
+  if (dlqMessages > 0) {
+    state = withAudit(state, makeEvent(clock, 'FAILURE', 'Async work moved to DLQ', `${dlqMessages} messages await replay after downstream failure.`, 'WARN'), makeLog(clock, 'WARN', 'Ticket notifier', `${dlqMessages} messages waiting in DLQ.`));
+  }
+  return { ...state, invariant: invariantFor(state) };
+};
+
+const matchOrders = (input: SimulationState): SimulationState => {
+  const bids = input.orders.filter((order) => order.side === 'BID' && order.remaining > 0).sort((a, b) => b.price - a.price || a.createdAt - b.createdAt);
+  const asks = input.orders.filter((order) => order.side === 'ASK' && order.remaining > 0).sort((a, b) => a.price - b.price || a.createdAt - b.createdAt);
+  const trades = [...input.trades];
+  let orders = input.orders.map((order) => ({ ...order }));
+  let inventory = { ...input.inventory };
+  let ownership = input.ownership.map((record) => ({ ...record }));
+  let ledger = [...input.ledger];
+  let clock = input.clock;
+  for (const bid of bids) {
+    const ask = asks.find((candidate) => candidate.remaining > 0 && candidate.price <= bid.price && candidate.ownerId !== bid.ownerId);
+    if (!ask) continue;
+    const quantity = Math.min(bid.remaining, ask.remaining);
+    if (quantity <= 0) continue;
+    const tradeId = `trade-${clock + trades.length + 1}`;
+    const trade: TradeExecution = { id: tradeId, bidId: bid.id, askId: ask.id, price: ask.price, quantity, buyerId: bid.ownerId, sellerId: ask.ownerId, timestamp: clock, status: 'ESCROW' };
+    trades.unshift(trade);
+    orders = orders.map((order) => order.id === bid.id || order.id === ask.id ? { ...order, remaining: order.remaining - quantity } : order);
+    ownership = ownership.map((record) => record.ownerId === ask.ownerId ? { ...record, quantity: record.quantity - quantity } : record);
+    inventory = { ...inventory, sold: inventory.sold - quantity, escrow: inventory.escrow + quantity };
+    const amount = trade.price * quantity;
+    ledger = [
+      { id: `${tradeId}-buyer`, tradeId, account: bid.ownerId, direction: 'DEBIT', amount, currency: 'INR', description: `Escrow for ${quantity} ticket(s)`, timestamp: clock },
+      { id: `${tradeId}-seller`, tradeId, account: ask.ownerId, direction: 'CREDIT', amount, currency: 'INR', description: `Escrow for ${quantity} ticket(s)`, timestamp: clock },
+      ...ledger,
+    ];
+    clock += 1;
+  }
+  if (trades.length === input.trades.length) return input;
+  const state = { ...input, orders, trades: trades.slice(0, 20), inventory, ownership, ledger, clock };
+  return withAudit(state, makeEvent(clock, 'LEDGER', 'Order book matched', `${trades.length - input.trades.length} trade(s) moved into escrow.`, 'SUCCESS'), makeLog(clock, 'SUCCESS', 'Exchange matcher', 'Price-time priority matched compatible orders.'));
+};
+
+export const reduceSimulation = (input: SimulationState, action: SimulationAction): SimulationState => {
+  switch (action.type) {
+    case 'RESET': return createInitialState();
+    case 'START': return { ...input, traffic: { ...input.traffic, running: true }, isScenarioActive: true };
+    case 'PAUSE': return { ...input, traffic: { ...input.traffic, running: false } };
+    case 'TICK': return tickSimulation(input);
+    case 'RESERVE_REQUEST': {
+      if (input.processedRequestIds.includes(action.requestId)) return input;
+      const quantity = Math.max(1, Math.floor(action.quantity));
+      if (quantity > input.inventory.available) {
+        return withAudit(input, makeEvent(input.clock, 'RESERVATION', 'Reservation rejected', `Request ${action.requestId} exceeded available stock.`, 'WARN'), makeLog(input.clock, 'WARN', 'Redis gatekeeper', `Request ${action.requestId} rejected · insufficient stock.`));
+      }
+      const state = { ...input, processedRequestIds: [...input.processedRequestIds, action.requestId], inventory: { ...input.inventory, available: input.inventory.available - quantity, reserved: input.inventory.reserved + quantity }, metrics: { ...input.metrics, reservations: input.metrics.reservations + quantity } };
+      return { ...withAudit(state, makeEvent(input.clock, 'RESERVATION', 'Reservation accepted once', `${quantity} ticket(s) reserved for request ${action.requestId}.`, 'SUCCESS'), makeLog(input.clock, 'SUCCESS', 'Redis gatekeeper', `Request ${action.requestId} reserved atomically.`)), invariant: invariantFor(state) };
+    }
+    case 'SET_TRAFFIC': return { ...input, traffic: { ...input.traffic, ...action.patch } };
+    case 'SET_SERVICE': return { ...input, services: input.services.map((svc) => svc.id === action.id ? { ...svc, ...action.patch } : svc) };
+    case 'INJECT_FAILURE': return withAudit({ ...input, services: input.services.map((svc) => svc.id === action.id ? { ...svc, failureRate: action.failureRate, latencyMs: action.latencyMs } : svc) }, makeEvent(input.clock, 'FAILURE', 'Failure injected', `${action.id} configured at ${action.failureRate}% failure and ${action.latencyMs}ms latency.`, 'WARN'), makeLog(input.clock, 'WARN', 'Chaos controls', `Injected failure into ${action.id}.`));
+    case 'REPLAY_DLQ': return withAudit({ ...input, services: input.services.map((svc) => svc.id === action.id ? { ...svc, queueBacklog: svc.queueBacklog + svc.dlqCount, dlqCount: 0 } : svc) }, makeEvent(input.clock, 'RECOVERY', 'DLQ replay started', 'Failed messages returned to the async stream for another attempt.', 'SUCCESS'), makeLog(input.clock, 'SUCCESS', 'Recovery worker', `Replayed DLQ for ${action.id}.`));
+    case 'ADVANCE_SCENARIO': {
+      const next = Math.min(2, input.scenarioStep + 1);
+      if (next === input.scenarioStep) return input;
+      const incident = next === 1;
+      const recovery = next === 2;
+      let state: SimulationState = { ...input, scenarioStep: next, phase: incident ? 'INCIDENT' : 'RECOVERY', isScenarioActive: true, traffic: { ...input.traffic, running: true } };
+      state = {
+        ...state,
+        traffic: incident ? { ...state.traffic, targetRps: 1900, virtualUsers: 3600, botRatio: 42 } : { ...state.traffic, targetRps: 300, virtualUsers: 600, botRatio: 6 },
+        services: state.services.map((svc) => svc.id === 'payment-authorizer' ? { ...svc, failureRate: incident ? 72 : 0, latencyMs: incident ? 2200 : 85 } : svc),
+      };
+      if (recovery && state.inventory.reserved > 0) {
+        state = {
+          ...state,
+          inventory: { ...state.inventory, reserved: state.inventory.reserved - 1, available: state.inventory.available + 1 },
+          requestTraces: [{ id: `req-${state.clock}-released`, buyer: 'buyer-218', resource: 'Section A · Seat 12', status: 'RELEASED' as const, reason: 'Checkout timed out · hold released back to stock', timestamp: state.clock }, ...state.requestTraces].slice(0, 60),
+        };
+      }
+      return withAudit(state, makeEvent(input.clock, incident ? 'FAILURE' : 'RECOVERY', incident ? 'Flash-sale pressure enabled' : 'Traffic normalized', incident ? 'The incident now exercises rate limiting, circuit protection, and async recovery.' : 'Traffic is calm again; replay DLQ messages and verify the ledger.', incident ? 'WARN' : 'SUCCESS'), makeLog(input.clock, 'INFO', 'Scenario runner', incident ? 'Act 2: flash-sale spike enabled.' : 'Act 3: recovery mode enabled.'));
+    }
+    case 'PLACE_ORDER': {
+      const quantity = Math.max(1, Math.floor(action.quantity));
+      const order: MarketOrder = { id: `${action.side.toLowerCase()}-${input.clock}-${input.orders.length + 1}`, side: action.side, price: Math.max(1, Math.floor(action.price)), quantity, remaining: quantity, ownerId: action.ownerId || 'demo-user', createdAt: input.clock };
+      return withAudit({ ...input, orders: [order, ...input.orders] }, makeEvent(input.clock, 'LEDGER', `${action.side === 'BID' ? 'Bid' : 'Ask'} placed`, `${quantity} ticket(s) at ₹${order.price.toLocaleString('en-IN')} by ${order.ownerId}.`, 'INFO'), makeLog(input.clock, 'INFO', 'Exchange UI', `${action.side} placed for ${quantity} ticket(s).`));
+    }
+    case 'CANCEL_ORDER': return { ...input, orders: input.orders.map((order) => order.id === action.id ? { ...order, remaining: 0 } : order) };
+    case 'MATCH_ORDERS': {
+      const state = matchOrders(input);
+      return { ...state, invariant: invariantFor(state) };
+    }
+    case 'SETTLE_TRADE': {
+      const target = input.trades.find((trade) => trade.id === action.id && trade.status === 'ESCROW');
+      if (!target) return input;
+      const inventory = { ...input.inventory, escrow: input.inventory.escrow - target.quantity, sold: input.inventory.sold + target.quantity };
+      const ownership = input.ownership.map((record) => record.ownerId === target.buyerId ? { ...record, quantity: record.quantity + target.quantity } : record);
+      const state = { ...input, inventory, ownership, trades: input.trades.map((trade) => trade.id === target.id ? { ...trade, status: 'SETTLED' as const } : trade) };
+      return { ...withAudit(state, makeEvent(input.clock, 'LEDGER', 'Trade settled', `${target.quantity} ticket(s) transferred to ${target.buyerId}.`, 'SUCCESS'), makeLog(input.clock, 'SUCCESS', 'Settlement ledger', `Trade ${target.id} settled.`)), invariant: invariantFor(state) };
+    }
+    default: return input;
+  }
+};
+
+export function useSandboxEngine() {
+  const [state, dispatch] = useReducer(reduceSimulation, undefined, createInitialState);
+
+  useEffect(() => {
+    if (!state.traffic.running) return undefined;
+    const timer = window.setInterval(() => dispatch({ type: 'TICK' }), 500);
+    return () => window.clearInterval(timer);
+  }, [state.traffic.running]);
+
+  const startScenario = useCallback(() => dispatch({ type: 'START' }), []);
+  const pauseSimulation = useCallback(() => dispatch({ type: 'PAUSE' }), []);
+  const resetSimulation = useCallback(() => dispatch({ type: 'RESET' }), []);
+  const advanceStep = useCallback(() => dispatch({ type: 'ADVANCE_SCENARIO' }), []);
+  const setTrafficConfig = useCallback((patch: Partial<SimulationState['traffic']>) => dispatch({ type: 'SET_TRAFFIC', patch }), []);
+  const setService = useCallback((id: string, patch: Partial<ServiceNodeConfig>) => dispatch({ type: 'SET_SERVICE', id, patch }), []);
+  const injectFailure = useCallback((id: string, failureRate: number, latencyMs: number) => dispatch({ type: 'INJECT_FAILURE', id, failureRate, latencyMs }), []);
+  const replayDlq = useCallback((id: string) => dispatch({ type: 'REPLAY_DLQ', id }), []);
+  const placeOrder = useCallback((side: 'BID' | 'ASK', price: number, quantity: number, ownerId: string) => dispatch({ type: 'PLACE_ORDER', side, price, quantity, ownerId }), []);
+  const cancelOrder = useCallback((id: string) => dispatch({ type: 'CANCEL_ORDER', id }), []);
+  const matchOrders = useCallback(() => dispatch({ type: 'MATCH_ORDERS' }), []);
+  const settleTrade = useCallback((id: string) => dispatch({ type: 'SETTLE_TRADE', id }), []);
+
+  const derived = useMemo(() => ({
+    bids: state.orders.filter((order) => order.side === 'BID' && order.remaining > 0),
+    asks: state.orders.filter((order) => order.side === 'ASK' && order.remaining > 0),
+    totalDlq: state.services.reduce((sum, svc) => sum + svc.dlqCount, 0),
+  }), [state.orders, state.services]);
+
+  return { state, ...derived, startScenario, pauseSimulation, resetSimulation, advanceStep, setTrafficConfig, setService, injectFailure, replayDlq, placeOrder, cancelOrder, matchOrders, settleTrade, dispatch };
 }

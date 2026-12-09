@@ -1,216 +1,58 @@
-import { useMemo, useState } from 'react';
-import {
-  ReactFlow,
-  Background,
-  Controls,
-  MiniMap,
-  Edge,
-  Node,
-  BackgroundVariant,
-} from '@xyflow/react';
-import { Plus, X } from 'lucide-react';
-import { ServiceNodeConfig } from '../types/sandbox';
+import { useMemo } from 'react';
+import { Background, BackgroundVariant, Controls, Edge, MiniMap, Node, ReactFlow } from '@xyflow/react';
 import { ServiceNode } from './ServiceNode';
+import { ServiceNodeConfig } from '../types/sandbox';
+
+export type BackendProfile = 'go' | 'spring';
 
 interface TopologyCanvasProps {
   services: ServiceNodeConfig[];
   running: boolean;
-  onUpdateService: (id: string, patch: Partial<ServiceNodeConfig>) => void;
-  onAddService: (name: string, mode: 'SYNC' | 'ASYNC') => void;
-  onReplayDlq: (id: string) => void;
+  profile: BackendProfile;
+  onSelectService: (id: string) => void;
 }
 
-const nodeTypes = {
-  serviceNode: ServiceNode,
-};
+const nodeTypes = { serviceNode: ServiceNode };
 
-export function TopologyCanvas({
-  services,
-  running,
-  onUpdateService,
-  onAddService,
-  onReplayDlq,
-}: TopologyCanvasProps) {
-  const [modalOpen, setModalOpen] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newMode, setNewMode] = useState<'SYNC' | 'ASYNC'>('ASYNC');
-
-  const nodes: Node[] = useMemo(
-    () =>
-      services.map((svc) => ({
-        id: svc.id,
-        type: 'serviceNode',
-        position: svc.position,
-        data: {
-          config: svc,
-          onUpdate: onUpdateService,
-          onReplayDlq,
-        },
-      })),
-    [services, onUpdateService, onReplayDlq],
-  );
-
+export function TopologyCanvas({ services, running, profile, onSelectService }: TopologyCanvasProps) {
+  const byId = (id: string) => services.find((service) => service.id === id);
+  const load = byId('traffic-sim');
+  const redis = byId('redis-gatekeeper');
+  const postgres = byId('postgres-ledger');
+  const checkout = byId('saga-orchestrator');
+  const active = profile === 'go' ? 'go-reservation-api' : 'spring-reservation-api';
+  const nodes: Node[] = useMemo(() => {
+    const make = (id: string, name: string, subtitle: string, source: ServiceNodeConfig | undefined, position: { x: number; y: number }): Node | undefined => source ? ({
+      id, type: 'serviceNode', position,
+      selected: id === active,
+      data: { config: { ...source, id, name, subtitle, health: 'HEALTHY' } },
+      className: id.includes('reservation-api') && id !== active ? 'opacity-55' : '',
+    }) : undefined;
+    return [
+      make('load-test', 'Load Test', 'Traffic profile · simulated', load, { x: 40, y: 250 }),
+      make('go-reservation-api', 'Go Reservation API', 'Primary implementation', checkout, { x: 340, y: 120 }),
+      make('spring-reservation-api', 'Spring Reservation API', 'Comparison implementation', checkout, { x: 340, y: 390 }),
+      make('redis-stock', 'Redis Stock', 'Shared stock and request keys', redis, { x: 700, y: 250 }),
+      make('postgres', 'Postgres', 'Durable orders and audit', postgres, { x: 1030, y: 250 }),
+    ].filter((node): node is Node => Boolean(node));
+  }, [load, checkout, redis, postgres, active]);
   const edges: Edge[] = useMemo(() => {
-    const baseEdges: Edge[] = [
-      {
-        id: 'e-traffic-redis',
-        source: 'traffic-sim',
-        target: 'redis-gatekeeper',
-        animated: running,
-        style: { stroke: '#22d3ee', strokeWidth: 2 },
-      },
-      {
-        id: 'e-redis-saga',
-        source: 'redis-gatekeeper',
-        target: 'saga-orchestrator',
-        animated: running,
-        style: { stroke: '#22d3ee', strokeWidth: 2 },
-      },
-      {
-        id: 'e-saga-pg',
-        source: 'saga-orchestrator',
-        target: 'postgres-ledger',
-        animated: running,
-        style: { stroke: '#38bdf8', strokeWidth: 2 },
-      },
-      {
-        id: 'e-pg-exchange',
-        source: 'postgres-ledger',
-        target: 'secondary-exchange',
-        animated: running,
-        style: { stroke: '#818cf8', strokeWidth: 2 },
-      },
-    ];
+    const path = profile === 'go' ? 'go-reservation-api' : 'spring-reservation-api';
+    const inactive = profile === 'go' ? 'spring-reservation-api' : 'go-reservation-api';
+    return [
+      { id: 'load-active', source: 'load-test', target: path, animated: running, label: 'same request workload', style: { stroke: '#818cf8', strokeWidth: 2 } },
+      { id: 'active-redis', source: path, target: 'redis-stock', animated: running, label: 'atomic reserve', style: { stroke: '#34d399', strokeWidth: 2 } },
+      { id: 'redis-postgres', source: 'redis-stock', target: 'postgres', animated: running, label: 'order record', style: { stroke: '#818cf8', strokeWidth: 2 } },
+      { id: 'load-inactive', source: 'load-test', target: inactive, label: 'select profile to compare', style: { stroke: '#475569', strokeWidth: 1, strokeDasharray: '5 5' } },
+    ].map((edge) => ({ ...edge, labelStyle: { fill: '#cbd5e1', fontSize: 10, fontFamily: 'IBM Plex Mono, monospace' }, labelBgStyle: { fill: '#0f172a', fillOpacity: 0.9 } }));
+  }, [profile, running]);
 
-    const dynamicEdges: Edge[] = services
-      .filter((s) => s.mode !== 'CORE')
-      .map((s) => ({
-        id: `e-saga-${s.id}`,
-        source: s.mode === 'SYNC' ? 'saga-orchestrator' : 'postgres-ledger',
-        target: s.id,
-        animated: running && s.circuitState !== 'OPEN',
-        label: s.mode === 'SYNC' ? 'SYNC (Circuit)' : 'ASYNC (Stream)',
-        labelStyle: { fill: '#94a3b8', fontSize: 10, fontFamily: 'monospace' },
-        labelBgStyle: { fill: '#0f172a', fillOpacity: 0.85 },
-        style: {
-          stroke: s.circuitState === 'OPEN' ? '#f43f5e' : s.mode === 'SYNC' ? '#818cf8' : '#34d399',
-          strokeWidth: 2,
-          strokeDasharray: s.mode === 'ASYNC' ? '5 5' : undefined,
-        },
-      }));
-
-    return [...baseEdges, ...dynamicEdges];
-  }, [services, running]);
-
-  const handleCreate = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newName.trim()) return;
-    onAddService(newName.trim(), newMode);
-    setNewName('');
-    setModalOpen(false);
-  };
-
-  return (
-    <div className="relative w-full h-full bg-slate-950">
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        fitView
-        fitViewOptions={{ padding: 0.15 }}
-        proOptions={{ hideAttribution: true }}
-      >
-        <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#1e293b" />
-        <Controls />
-        <MiniMap nodeColor="#0ea5e9" maskColor="rgba(2, 6, 23, 0.75)" />
-      </ReactFlow>
-
-      {/* Floating + Add Service Button */}
-      <button
-        onClick={() => setModalOpen(true)}
-        className="absolute top-4 left-4 z-10 flex items-center gap-2 px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs shadow-lg shadow-cyan-500/20 transition-all"
-      >
-        <Plus className="w-4 h-4" /> Add Service
-      </button>
-
-      {/* Add Service Modal */}
-      {modalOpen && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm">
-          <form
-            onSubmit={handleCreate}
-            className="w-96 rounded-xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-100">Register Dynamic Service</h3>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="text-slate-400 hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Service Name</label>
-              <input
-                type="text"
-                placeholder="e.g. Fraud Check, Transport, Customs"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                autoFocus
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-400 mb-1.5">Execution Mode</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setNewMode('SYNC')}
-                  className={`p-2.5 rounded-lg border text-left transition-colors ${
-                    newMode === 'SYNC'
-                      ? 'bg-indigo-500/20 border-indigo-500 text-indigo-200'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="text-xs font-semibold">SYNCHRONOUS</div>
-                  <div className="text-[10px] opacity-80 mt-0.5">Saga step + Circuit Breaker</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNewMode('ASYNC')}
-                  className={`p-2.5 rounded-lg border text-left transition-colors ${
-                    newMode === 'ASYNC'
-                      ? 'bg-emerald-500/20 border-emerald-500 text-emerald-200'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="text-xs font-semibold">ASYNCHRONOUS</div>
-                  <div className="text-[10px] opacity-80 mt-0.5">Outbox + Redis Streams</div>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-3 py-1.5 rounded-lg text-xs text-slate-400 hover:text-slate-200"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs"
-              >
-                Deploy Node
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-    </div>
-  );
+  return <div className="relative h-full min-h-[520px] overflow-hidden rounded-[28px] border border-slate-800 bg-slate-950 shadow-2xl">
+    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between p-5"><div><p className="eyebrow text-indigo-300">Architecture preview · UI prototype</p><h2 className="mt-1 text-lg font-semibold text-white">One contract, two implementations</h2><p className="mt-1 max-w-md text-xs leading-5 text-slate-400">The selected API is highlighted. Both profiles are planned to use the same request contract and data stores.</p></div><span className="rounded-full border border-amber-300/20 bg-amber-300/10 px-3 py-2 font-mono text-[10px] text-amber-200">No live benchmark yet</span></div>
+    <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ padding: 0.2 }} proOptions={{ hideAttribution: true }} onNodeClick={(_, node) => onSelectService(node.id)}>
+      <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#25304a" />
+      <Controls className="!bottom-5 !left-5" />
+      <MiniMap nodeColor={(node) => node.id === active ? '#818cf8' : node.id.includes('reservation-api') ? '#64748b' : '#475569'} maskColor="rgba(2, 6, 23, 0.75)" className="!bottom-5 !right-5" />
+    </ReactFlow>
+  </div>;
 }

@@ -1,101 +1,77 @@
-import { useState } from 'react';
-import { Network, CandlestickChart } from 'lucide-react';
-import { useSandboxEngine } from './simulation/useSandboxEngine';
-import { InvariantBanner } from './components/InvariantBanner';
-import { TopologyCanvas } from './components/TopologyCanvas';
-import { TrafficControlPanel } from './components/TrafficControlPanel';
+import { useMemo, useState } from 'react';
+import { Activity, ArrowRight, BarChart3, BookOpen, CheckCircle2, CircleAlert, Gauge, GitBranch, Layers3, Pause, Play, RotateCcw, ShieldCheck, Sparkles, StepForward, Terminal, Ticket, X } from 'lucide-react';
 import { ExchangePanel } from './components/ExchangePanel';
+import { BackendProfile, TopologyCanvas } from './components/TopologyCanvas';
+import { RequestTrace, ServiceNodeConfig } from './types/sandbox';
+import { SCENARIO_STEPS, useSandboxEngine } from './simulation/useSandboxEngine';
+
+type View = 'case-study' | 'lab';
+
+const formatNumber = (value: number) => value.toLocaleString('en-IN');
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'TOPOLOGY' | 'EXCHANGE'>('TOPOLOGY');
-  const {
-    services,
-    traffic,
-    setTraffic,
-    invariants,
-    bids,
-    asks,
-    trades,
-    logs,
-    updateService,
-    addService,
-    replayDlq,
-    resetInventory,
-  } = useSandboxEngine();
+  const engine = useSandboxEngine();
+  const { state } = engine;
+  const [view, setView] = useState<View>('case-study');
+  const [labTab, setLabTab] = useState<'topology' | 'exchange'>('topology');
+  const [profile, setProfile] = useState<BackendProfile>('go');
+  const [selectedServiceId, setSelectedServiceId] = useState('go-reservation-api');
+  const selectedService = state.services.find((service) => service.id === resolveServiceId(selectedServiceId)) ?? state.services[0];
+  const activeStep = SCENARIO_STEPS[state.scenarioStep];
+  const lastEvent = state.events[0];
 
-  const handleApplyPreset = (preset: 'SPIKE' | 'ASYNC_FAIL' | 'SYNC_TRIP' | 'CALM') => {
-    if (preset === 'SPIKE') {
-      setTraffic((t) => ({ ...t, targetRps: 2000, virtualUsers: 3500, botRatio: 45, running: true }));
-    } else if (preset === 'ASYNC_FAIL') {
-      updateService('svc-notification', { failureRate: 80, latencyMs: 1500 });
-    } else if (preset === 'SYNC_TRIP') {
-      updateService('svc-billing', { failureRate: 70, latencyMs: 2500 });
-    } else if (preset === 'CALM') {
-      services.forEach((s) => {
-        if (s.mode !== 'CORE') {
-          updateService(s.id, { failureRate: 0, latencyMs: s.mode === 'SYNC' ? 45 : 30 });
-        }
-      });
-      setTraffic((t) => ({ ...t, targetRps: 250, virtualUsers: 500, botRatio: 20 }));
-    }
-  };
+  const launch = () => { setView('lab'); engine.startScenario(); };
+  const reset = () => { engine.resetSimulation(); setView('case-study'); };
 
-  return (
-    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
-      <InvariantBanner invariants={invariants} onReset={resetInventory} />
-
-      {/* Sub-navigation bar */}
-      <div className="h-10 px-4 bg-slate-900/60 border-b border-slate-800 flex items-center gap-2 shrink-0">
-        <button
-          onClick={() => setActiveTab('TOPOLOGY')}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition-colors ${
-            activeTab === 'TOPOLOGY'
-              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Network className="w-3.5 h-3.5" /> Live Topology & Chaos Canvas
-        </button>
-        <button
-          onClick={() => setActiveTab('EXCHANGE')}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition-colors ${
-            activeTab === 'EXCHANGE'
-              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <CandlestickChart className="w-3.5 h-3.5" /> Secondary Exchange & Order Book
-        </button>
+  return <div className="min-h-screen bg-[#f7f8fc] text-slate-950 selection:bg-indigo-100 selection:text-indigo-950">
+    <header className="sticky top-0 z-50 border-b border-slate-200/90 bg-[#f7f8fc]/95 backdrop-blur-xl">
+      <div className="mx-auto flex max-w-[1500px] items-center justify-between gap-4 px-5 py-4 lg:px-8">
+        <button className="flex items-center gap-3 text-left" onClick={() => setView('case-study')} aria-label="FlashSale Systems Lab home"><span className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-600 text-white shadow-lg shadow-indigo-200"><Ticket className="h-5 w-5" aria-hidden="true" /></span><span><span className="block text-sm font-bold tracking-tight">FlashSale Systems Lab</span><span className="block font-mono text-[10px] uppercase tracking-[0.18em] text-slate-400">Interactive backend case study</span></span></button>
+        <nav className="flex items-center gap-2" aria-label="Primary navigation"><button className={view === 'case-study' ? 'nav-active' : 'nav-button'} onClick={() => setView('case-study')}><BookOpen className="h-4 w-4" aria-hidden="true" /> Case study</button><button className={view === 'lab' ? 'nav-active' : 'nav-button'} onClick={() => setView('lab')}><Activity className="h-4 w-4" aria-hidden="true" /> Simulation lab</button></nav>
       </div>
-
-      {/* Main Workspace */}
-      <div className="flex-1 flex min-h-0">
-        <main className="flex-1 min-w-0 relative">
-          {activeTab === 'TOPOLOGY' ? (
-            <TopologyCanvas
-              services={services}
-              running={traffic.running}
-              onUpdateService={updateService}
-              onAddService={addService}
-              onReplayDlq={replayDlq}
-            />
-          ) : (
-            <ExchangePanel
-              invariants={invariants}
-              bids={bids}
-              asks={asks}
-              trades={trades}
-            />
-          )}
-        </main>
-
-        <TrafficControlPanel
-          traffic={traffic}
-          setTraffic={setTraffic}
-          logs={logs}
-          onApplyPreset={handleApplyPreset}
-        />
-      </div>
-    </div>
-  );
+    </header>
+    {view === 'case-study' ? <CaseStudy onLaunch={launch} /> : <SimulationLab state={state} activeStep={activeStep} selectedService={selectedService} selectedServiceId={selectedServiceId} profile={profile} setProfile={setProfile} labTab={labTab} setLabTab={setLabTab} setSelectedServiceId={setSelectedServiceId} onReset={reset} onNextStep={engine.advanceStep} onToggleRunning={state.traffic.running ? engine.pauseSimulation : engine.startScenario} onSetTraffic={engine.setTrafficConfig} onInjectFailure={engine.injectFailure} onReplayDlq={engine.replayDlq} onPlaceOrder={engine.placeOrder} onMatch={engine.matchOrders} onSettle={engine.settleTrade} />}
+    <div aria-live="polite" className="sr-only">{lastEvent.title}: {lastEvent.detail}</div>
+  </div>;
 }
+
+function CaseStudy({ onLaunch }: { onLaunch: () => void }) {
+  return <main><section className="mx-auto grid max-w-[1500px] gap-12 px-5 pb-20 pt-16 lg:grid-cols-[1.05fr_0.95fr] lg:items-center lg:px-8 lg:pt-24"><div><div className="eyebrow text-indigo-600"><Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> Resume project · deterministic simulation</div><h1 className="mt-6 max-w-3xl text-5xl font-bold leading-[1.02] tracking-[-0.055em] text-slate-950 sm:text-6xl">Can a flash-sale checkout survive the drop?</h1><p className="mt-6 max-w-2xl text-lg leading-8 text-slate-600">A systems lab for exploring reservation correctness, bounded concurrency, circuit protection, and secondary-market settlement under a BookMyShow-scale ticket rush.</p><div className="mt-8 flex flex-wrap items-center gap-3"><button className="button-primary px-5 py-3" onClick={onLaunch}>Run the incident <ArrowRight className="h-4 w-4" aria-hidden="true" /></button><span className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-3 text-xs font-medium text-slate-500"><ShieldCheck className="h-4 w-4 text-emerald-500" aria-hidden="true" /> Simulation, not production infrastructure</span></div><div className="mt-12 grid max-w-xl grid-cols-3 gap-6 border-t border-slate-200 pt-6"><Stat label="Scenario acts" value="03" /><Stat label="Tickets tracked" value="1,000" /><Stat label="Invariant" value="0 drift" /></div></div><div className="relative"><div className="absolute -inset-5 rounded-[40px] bg-indigo-100/60 blur-3xl" aria-hidden="true" /><div className="relative overflow-hidden rounded-[32px] border border-slate-800 bg-slate-950 p-5 text-white shadow-2xl"><div className="flex items-center justify-between border-b border-slate-800 pb-4"><div><p className="font-mono text-[10px] uppercase tracking-[0.2em] text-indigo-300">flashsale / systems-lab</p><h2 className="mt-2 text-lg font-semibold">Incident preview</h2></div><span className="live-dot"><span /> deterministic</span></div><div className="mt-5 grid grid-cols-2 gap-3"><PreviewMetric label="Traffic" value="1,900 rps" tone="rose" /><PreviewMetric label="Gatekeeper" value="860 accepted" tone="amber" /><PreviewMetric label="Inventory" value="0 drift" tone="emerald" /><PreviewMetric label="Recovery" value="DLQ replay" tone="indigo" /></div><div className="mt-5 rounded-2xl border border-slate-800 bg-slate-900 p-4"><div className="flex items-center justify-between text-xs"><span className="font-mono text-slate-400">reservation invariant</span><span className="font-mono text-emerald-300">VERIFIED</span></div><div className="mt-4 flex items-end gap-1"><div className="h-6 flex-1 rounded-t bg-indigo-500/40" /><div className="h-10 flex-1 rounded-t bg-indigo-500/60" /><div className="h-14 flex-1 rounded-t bg-amber-400/70" /><div className="h-20 flex-1 rounded-t bg-rose-400/80" /><div className="h-12 flex-1 rounded-t bg-emerald-400/70" /><div className="h-8 flex-1 rounded-t bg-emerald-400/50" /></div></div><div className="mt-5 space-y-3">{['Redis gatekeeper · backpressure applied','Payment circuit · isolated at 72% failure','Ledger · inventory conservation verified'].map((line, index) => <div key={line} className="flex items-center gap-3 text-xs text-slate-300"><span className={`h-2 w-2 rounded-full ${index === 1 ? 'bg-amber-400' : 'bg-emerald-400'}`} />{line}</div>)}</div></div></div></section><section className="border-y border-slate-200 bg-white"><div className="mx-auto grid max-w-[1500px] gap-8 px-5 py-12 sm:grid-cols-3 lg:px-8"><Feature icon={<Gauge />} title="Control the pressure" text="Drive a deterministic RPS spike, bot ratio, failure rate, and latency instead of watching a static architecture diagram." /><Feature icon={<GitBranch />} title="Follow the blast radius" text="See admission control, saga routing, circuit state, queues, DLQs, and the audit trail change together." /><Feature icon={<ShieldCheck />} title="Prove correctness" text="Track available, reserved, sold, and escrow inventory while the invariant remains visible and testable." /></div></section><section className="mx-auto max-w-[1500px] px-5 py-16 lg:px-8"><div className="max-w-2xl"><p className="eyebrow text-indigo-600">Architecture at a glance</p><h2 className="mt-3 text-3xl font-bold tracking-tight">A reviewer can see the trade-offs, not just the happy path.</h2><p className="mt-4 leading-7 text-slate-600">The simulator separates admission control from checkout orchestration, keeps inventory writes atomic, and makes the secondary market explicit: match, escrow, settle, audit.</p></div><div className="mt-10 grid gap-4 md:grid-cols-2 xl:grid-cols-4"><ArchitectureCard number="01" title="Traffic simulator" text="Virtual users, duplicate bots, and a repeatable incident clock." /><ArchitectureCard number="02" title="Redis gatekeeper" text="Token bucket admission and one-ticket reservation semantics." /><ArchitectureCard number="03" title="Saga + ledger" text="Protected synchronous steps with a conservation invariant." /><ArchitectureCard number="04" title="Exchange" text="Price-time matching with explicit ownership and escrow." /></div></section></main>;
+}
+
+function SimulationLab({ state, activeStep, selectedService, selectedServiceId, profile, setProfile, labTab, setLabTab, setSelectedServiceId, onReset, onNextStep, onToggleRunning, onSetTraffic, onInjectFailure, onReplayDlq, onPlaceOrder, onMatch, onSettle }: any) {
+  const selectedApi = selectedServiceId === 'go-reservation-api' || selectedServiceId === 'spring-reservation-api';
+  return <main className="mx-auto max-w-[1600px] px-4 py-5 lg:px-8"><div className="flex flex-wrap items-end justify-between gap-4"><div><div className="eyebrow text-indigo-600"><Terminal className="h-3.5 w-3.5" aria-hidden="true" /> UI prototype · simulated scenario · no live benchmark yet</div><h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-950">{activeStep.title}</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-slate-500">{activeStep.description}</p></div><div className="flex flex-wrap gap-2"><button className="button-secondary" onClick={onReset}><RotateCcw className="h-4 w-4" aria-hidden="true" /> Reset</button><button className="button-primary" onClick={onToggleRunning}>{state.traffic.running ? <><Pause className="h-4 w-4" aria-hidden="true" /> Pause simulation</> : <><Play className="h-4 w-4" aria-hidden="true" /> Run requests</>}</button></div></div><ScenarioRail current={state.scenarioStep} onNext={onNextStep} /><TrafficControl traffic={state.traffic} onSetTraffic={onSetTraffic} /><MetricGrid state={state} /><div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]"><div className="min-w-0"><RequestTracePanel traces={state.requestTraces} stock={state.inventory} /></div><aside className="space-y-5"><Inspector service={selectedApi ? undefined : selectedService} profile={profile} selectedServiceId={selectedServiceId} onInjectFailure={onInjectFailure} onReplayDlq={onReplayDlq} onSetTraffic={onSetTraffic} /><AuditStream events={state.events} simulated /></aside></div><div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]"><div className="min-w-0"><div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm"><button className={labTab === 'topology' ? 'tab-active-light' : 'tab-light'} onClick={() => setLabTab('topology')}><GitBranch className="h-4 w-4" aria-hidden="true" /> Topology</button><button className={labTab === 'exchange' ? 'tab-active-light' : 'tab-light'} onClick={() => setLabTab('exchange')}><BarChart3 className="h-4 w-4" aria-hidden="true" /> Exchange</button></div>{labTab === 'topology' && <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm" role="group" aria-label="Choose reservation API profile"><button className={profile === 'go' ? 'tab-active-light' : 'tab-light'} aria-pressed={profile === 'go'} onClick={() => { setProfile('go'); setSelectedServiceId('go-reservation-api'); }}>Go · primary</button><button className={profile === 'spring' ? 'tab-active-light' : 'tab-light'} aria-pressed={profile === 'spring'} onClick={() => { setProfile('spring'); setSelectedServiceId('spring-reservation-api'); }}>Spring Boot · comparison</button></div>}</div>{labTab === 'topology' ? <TopologyCanvas services={state.services} running={state.traffic.running} profile={profile} onSelectService={(id) => setSelectedServiceId(id === 'load-test' ? 'traffic-sim' : id === 'redis-stock' ? 'redis-gatekeeper' : id === 'postgres' ? 'postgres-ledger' : id)} /> : <ExchangePanel bids={state.orders.filter((order: any) => order.side === 'BID' && order.remaining > 0)} asks={state.orders.filter((order: any) => order.side === 'ASK' && order.remaining > 0)} trades={state.trades} onPlaceOrder={onPlaceOrder} onMatch={onMatch} onSettle={onSettle} />}</div><aside className="space-y-5"><Inspector service={selectedApi ? undefined : selectedService} profile={profile} selectedServiceId={selectedServiceId} onInjectFailure={onInjectFailure} onReplayDlq={onReplayDlq} onSetTraffic={onSetTraffic} /><AuditStream events={state.events} simulated /></aside></div></main>;
+}
+
+function resolveServiceId(id: string) { return id === 'load-test' ? 'traffic-sim' : id === 'redis-stock' ? 'redis-gatekeeper' : id === 'postgres' ? 'postgres-ledger' : id; }
+
+
+function ScenarioRail({ current, onNext }: { current: number; onNext: () => void }) { return <section className="mt-6 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm"><div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><p className="eyebrow text-slate-500">Three things to try</p><p className="mt-1 text-xs text-slate-500">The next step changes traffic and shows a different part of the reservation flow.</p></div><button className="button-secondary shrink-0" onClick={onNext} disabled={current >= 2}><StepForward className="h-4 w-4" aria-hidden="true" /> {current === 0 ? 'Create a rush' : current === 1 ? 'Release a hold' : 'Run complete'}</button></div><div className="grid gap-3 md:grid-cols-3">{SCENARIO_STEPS.map((step, index) => <div key={step.id} aria-current={index === current ? 'step' : undefined} className={`rounded-2xl border p-4 ${index === current ? 'border-indigo-300 bg-indigo-50/70 ring-1 ring-indigo-100' : index < current ? 'border-emerald-200 bg-emerald-50/60' : 'border-slate-200 bg-slate-50'}`}><div className="flex items-center gap-2"><span className={`grid h-6 w-6 place-items-center rounded-full font-mono text-xs ${index < current ? 'bg-emerald-500 text-white' : index === current ? 'bg-indigo-600 text-white' : 'bg-slate-200 text-slate-500'}`}>{index < current ? '✓' : index + 1}</span><span className="font-mono text-[10px] uppercase tracking-wider text-slate-500">{step.eyebrow}</span></div><h2 className="mt-3 text-sm font-semibold text-slate-900">{step.title}</h2><p className="mt-1 text-xs leading-5 text-slate-500">{step.description}</p></div>)}</div></section>; }
+
+function TrafficControl({ traffic, onSetTraffic }: { traffic: any; onSetTraffic: (patch: any) => void }) { return <section className="mt-4 grid gap-4 rounded-3xl border border-indigo-200 bg-indigo-50/70 p-5 md:grid-cols-[1fr_auto] md:items-center"><div><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="eyebrow text-indigo-700">Create the contention</p><h2 className="mt-1 text-lg font-semibold text-slate-950">How many buyers hit the drop?</h2></div><div className="rounded-xl bg-white px-3 py-2 text-right"><span className="block font-mono text-[10px] uppercase text-slate-400">Target load · simulated</span><strong className="font-mono text-lg text-indigo-700">{formatNumber(traffic.targetRps)} req/s</strong></div></div><label className="mt-4 block"><span className="sr-only">Simulated request rate</span><input className="w-full accent-indigo-600" type="range" min="50" max="2200" step="50" value={traffic.targetRps} onChange={(event) => onSetTraffic({ targetRps: Number(event.target.value) })} aria-label="Simulated requests per second" /><span className="mt-1 flex justify-between font-mono text-[10px] text-slate-400"><span>50 · quiet</span><span>2,200 · flash sale</span></span></label></div><div className="flex flex-wrap gap-2"><button className="button-secondary" onClick={() => onSetTraffic({ targetRps: 240, virtualUsers: 480, botRatio: 8 })}>Normal · 240</button><button className="button-secondary" onClick={() => onSetTraffic({ targetRps: 1900, virtualUsers: 3600, botRatio: 42 })}>Flash sale · 1,900</button></div></section>; }
+
+function RequestTracePanel({ traces, stock }: { traces: RequestTrace[]; stock: any }) { const visible = traces.slice(0, 8); const groups = [
+  { key: 'IN', title: 'Buyers arrive', description: 'Several requests target the same seat', count: traces.length, icon: <Activity className="h-4 w-4" /> },
+  { key: 'LOCK', title: 'Stock check', description: 'One short hold per available seat', count: traces.filter((trace) => trace.status === 'WAITING' || trace.status === 'RESERVED' || trace.status === 'CONFIRMED').length, icon: <ShieldCheck className="h-4 w-4" /> },
+  { key: 'OUT', title: 'Request result', description: 'Confirm, retry, reject, or release', count: traces.filter((trace) => trace.status === 'CONFIRMED' || trace.status === 'DUPLICATE' || trace.status === 'REJECTED' || trace.status === 'RELEASED').length, icon: <CheckCircle2 className="h-4 w-4" /> },
+]; return <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow text-indigo-600">Request-by-request · simulated</p><h2 className="mt-1 text-xl font-semibold text-slate-950">Who got the seat?</h2><p className="mt-1 text-sm text-slate-500">Follow the same seat through contention. Requests below are a sample trace from the simulated load.</p></div><div className="rounded-2xl bg-slate-950 px-4 py-3 text-right text-white"><span className="block font-mono text-[10px] uppercase text-slate-400">Seat A12 · stock pool</span><strong className="font-mono text-xl">{formatNumber(stock.available)}</strong><span className="ml-2 text-xs text-slate-400">available</span><div className="mt-1 font-mono text-[10px] text-slate-400">{stock.reserved} held · {stock.sold} confirmed</div></div></div><div className="mt-5 grid gap-3 md:grid-cols-3">{groups.map((group, index) => <div key={group.key} className="relative rounded-2xl border border-slate-200 bg-slate-50 p-4">{index < groups.length - 1 && <ArrowRight className="absolute -right-3 top-1/2 z-10 hidden h-5 w-5 -translate-y-1/2 rounded-full bg-white p-0.5 text-indigo-500 md:block" aria-hidden="true" />}<div className="flex items-center justify-between"><span className="grid h-8 w-8 place-items-center rounded-xl bg-indigo-100 text-indigo-700">{group.icon}</span><span className="font-mono text-xs text-slate-400">{String(group.count).padStart(2, '0')} events</span></div><h3 className="mt-3 text-sm font-semibold text-slate-900">{group.title}</h3><p className="mt-1 text-xs text-slate-500">{group.description}</p></div>)}</div><div className="mt-5 overflow-hidden rounded-2xl border border-slate-200"><div className="grid grid-cols-[1.05fr_1fr_1.6fr] bg-slate-100 px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-slate-500"><span>Request / buyer</span><span>Resource</span><span>Outcome</span></div>{visible.length === 0 ? <div className="p-5 text-sm text-slate-500">Press <b>Run requests</b> or choose <b>Flash sale · 1,900</b> to watch buyers compete for the same seat.</div> : visible.map((trace) => <div key={trace.id} className="grid grid-cols-[1.05fr_1fr_1.6fr] items-center gap-2 border-t border-slate-100 px-3 py-3 text-xs"><div className="min-w-0"><span className="block truncate font-mono font-semibold text-slate-800">{trace.id}</span><span className="text-slate-400">{trace.buyer}</span></div><span className="truncate font-medium text-slate-600">{trace.resource}</span><div className="min-w-0"><span className={`inline-flex rounded-full px-2 py-1 font-mono text-[9px] font-semibold ${trace.status === 'CONFIRMED' ? 'bg-emerald-100 text-emerald-800' : trace.status === 'DUPLICATE' ? 'bg-amber-100 text-amber-800' : trace.status === 'REJECTED' ? 'bg-rose-100 text-rose-800' : trace.status === 'RELEASED' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-200 text-slate-700'}`}>{trace.status}</span><p className="mt-1 truncate text-slate-500">{trace.reason}</p></div></div>)}</div><p className="mt-3 text-[11px] leading-5 text-slate-400">In a real run, this panel will be fed by request IDs and reservation events from the Go or Spring API. These rows are currently generated by the UI simulation.</p></section>; }
+
+function MetricGrid({ state }: { state: any }) { const metrics = [{ label: 'Simulated requested RPS', value: formatNumber(state.metrics.requestedRps), meta: `${formatNumber(state.traffic.virtualUsers)} simulated virtual users`, tone: 'indigo' }, { label: 'Simulated accepted / rejected', value: `${formatNumber(state.metrics.acceptedRps)} / ${formatNumber(state.metrics.rejectedRps)}`, meta: 'prototype gatekeeper outcome', tone: state.metrics.rejectedRps > 0 ? 'amber' : 'emerald' }, { label: 'Simulated p95 latency', value: `${state.metrics.p95LatencyMs} ms`, meta: 'prototype service path', tone: state.metrics.p95LatencyMs > 500 ? 'rose' : 'indigo' }, { label: 'Inventory invariant', value: state.invariant.driftDetected ? 'DRIFT' : '0 drift', meta: `${state.inventory.available} available · ${state.inventory.reserved} reserved · simulated`, tone: state.invariant.driftDetected ? 'rose' : 'emerald' }]; return <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{metrics.map((metric) => <div key={metric.label} className="metric-card"><div className={`metric-icon ${metric.tone}`}><Activity className="h-4 w-4" aria-hidden="true" /></div><div className="min-w-0"><p className="text-xs font-medium text-slate-500">{metric.label}</p><p className="mt-1 truncate font-mono text-xl font-semibold text-slate-950">{metric.value}</p><p className="mt-1 truncate text-[11px] text-slate-400">{metric.meta}</p></div></div>)}</div>; }
+
+function Inspector({ service, profile, selectedServiceId, onInjectFailure, onReplayDlq, onSetTraffic }: { service?: ServiceNodeConfig; profile: BackendProfile; selectedServiceId: string; onInjectFailure: (id: string, failure: number, latency: number) => void; onReplayDlq: (id: string) => void; onSetTraffic: (patch: any) => void }) {
+  const [failure, setFailure] = useState(service?.failureRate ?? 0);
+  const [latency, setLatency] = useState(service?.latencyMs ?? 0);
+  const isApi = selectedServiceId === 'go-reservation-api' || selectedServiceId === 'spring-reservation-api';
+  if (isApi) return <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"><p className="eyebrow text-indigo-600">Reservation API · {profile === 'go' ? 'Go primary' : 'Spring comparison'}</p><h2 className="mt-2 text-lg font-semibold text-slate-950">Same request, same guarantees</h2><p className="mt-2 text-sm leading-6 text-slate-500">Both implementations are planned to expose the same reservation contract. Profile selection changes the architecture preview only; no backend is connected yet.</p><div className="mt-5 space-y-3"><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs font-semibold text-slate-800">Shared contract</p><p className="mt-1 font-mono text-xs text-indigo-700">POST /reservations</p><p className="mt-1 text-xs leading-5 text-slate-500">Request key makes retries idempotent; stock cannot be reserved below zero.</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs font-semibold text-slate-800">Shared dependencies</p><p className="mt-1 text-xs leading-5 text-slate-500">Redis holds the fast stock and request-key path. Postgres stores durable orders and audit records.</p></div><div className="rounded-2xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-semibold text-amber-900">Measurements planned</p><p className="mt-1 text-xs leading-5 text-amber-800">Requests per second, p50/p95/p99 latency, error rate, and inventory reconciliation after load.</p></div></div></section>;
+  if (!service) return null;
+  return <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-start justify-between gap-3"><div><p className="eyebrow text-indigo-600">Inspector · simulation</p><h2 className="mt-1 text-lg font-semibold text-slate-950">{service.id === 'traffic-sim' ? 'Load Test' : service.id === 'redis-gatekeeper' ? 'Redis Stock' : service.id === 'postgres-ledger' ? 'Postgres' : service.name}</h2><p className="mt-1 text-xs text-slate-500">Prototype values only · not measured backend metrics</p></div><span className={`status-pill ${service.health.toLowerCase()}`}>{service.health}</span></div><div className="mt-5 grid grid-cols-2 gap-2 font-mono text-xs"><SmallStat label="Simulated RPS" value={String(service.rps)} /><SmallStat label="Simulated P95" value={`${service.p95LatencyMs}ms`} /><SmallStat label="Circuit" value={service.circuitState} /><SmallStat label="DLQ" value={String(service.dlqCount)} /></div>{service.id === 'traffic-sim' && <label className="field-label mt-5">Target traffic · {service.rps} rps<input className="accent-indigo-600" type="range" min="0" max="2200" step="50" value={service.rps} onChange={(e) => onSetTraffic({ targetRps: Number(e.target.value) })} /></label>}{service.mode !== 'CORE' && <div className="mt-5 space-y-4"><label className="field-label">Failure injection · {failure}%<input className="accent-rose-500" type="range" min="0" max="100" value={failure} onChange={(e) => setFailure(Number(e.target.value))} /></label><label className="field-label">Latency injection · {latency}ms<input className="accent-amber-500" type="range" min="0" max="2500" step="50" value={latency} onChange={(e) => setLatency(Number(e.target.value))} /></label><button className="button-secondary w-full" onClick={() => onInjectFailure(service.id, failure, latency)}><CircleAlert className="h-4 w-4" aria-hidden="true" /> Apply simulated failure</button>{service.dlqCount > 0 && <button className="button-secondary w-full" onClick={() => onReplayDlq(service.id)}><RotateCcw className="h-4 w-4" aria-hidden="true" /> Replay {service.dlqCount} simulated DLQ messages</button>}</div>}</section>;
+}
+
+function AuditStream({ events, simulated }: { events: any[]; simulated?: boolean }) { return <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-center justify-between"><div><p className="eyebrow text-indigo-600">{simulated ? 'Simulated events' : 'Audit stream'}</p><h2 className="mt-1 text-lg font-semibold text-slate-950">Why the state changed</h2></div><span className="font-mono text-[10px] text-slate-400">{events.length} events</span></div><div className="mt-4 max-h-[390px] space-y-3 overflow-y-auto pr-1">{events.slice(0, 12).map((event) => <div key={event.id} className="border-l-2 border-slate-200 pl-3"><div className="flex items-center justify-between gap-3"><span className={`text-[10px] font-semibold uppercase tracking-wider ${event.severity === 'ERROR' ? 'text-rose-600' : event.severity === 'WARN' ? 'text-amber-600' : event.severity === 'SUCCESS' ? 'text-emerald-600' : 'text-indigo-600'}`}>{event.kind}</span><span className="font-mono text-[10px] text-slate-400">T+{Math.floor(event.timestamp / 1000)}s</span></div><p className="mt-1 text-xs font-semibold text-slate-800">{event.title}</p><p className="mt-1 text-xs leading-5 text-slate-500">{event.detail}</p></div>)}</div></section>; }
+
+function Stat({ label, value }: { label: string; value: string }) { return <div><p className="font-mono text-[10px] uppercase tracking-wider text-slate-400">{label}</p><p className="mt-1 text-lg font-semibold text-slate-900">{value}</p></div>; }
+function PreviewMetric({ label, value, tone }: { label: string; value: string; tone: string }) { return <div className={`rounded-2xl border p-3 ${tone === 'rose' ? 'border-rose-400/20 bg-rose-400/10' : tone === 'amber' ? 'border-amber-400/20 bg-amber-400/10' : tone === 'emerald' ? 'border-emerald-400/20 bg-emerald-400/10' : 'border-indigo-400/20 bg-indigo-400/10'}`}><p className="text-[10px] uppercase tracking-wider text-slate-400">{label}</p><p className="mt-2 font-mono text-sm font-semibold text-slate-100">{value}</p></div>; }
+function Feature({ icon, title, text }: { icon: React.ReactNode; title: string; text: string }) { return <div><div className="mb-4 grid h-10 w-10 place-items-center rounded-xl bg-indigo-50 text-indigo-600">{icon}</div><h2 className="font-semibold text-slate-950">{title}</h2><p className="mt-2 text-sm leading-6 text-slate-500">{text}</p></div>; }
+function ArchitectureCard({ number, title, text }: { number: string; title: string; text: string }) { return <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"><span className="font-mono text-xs text-indigo-600">{number}</span><h3 className="mt-8 font-semibold text-slate-950">{title}</h3><p className="mt-2 text-sm leading-6 text-slate-500">{text}</p></div>; }
+function SmallStat({ label, value }: { label: string; value: string }) { return <div className="rounded-xl bg-slate-50 p-2"><span className="block text-[10px] uppercase tracking-wider text-slate-400">{label}</span><strong className="mt-1 block truncate text-slate-800">{value}</strong></div>; }

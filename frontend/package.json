@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "tsc -p tsconfig.tests.json && node --test .test-dist/tests/simulation.test.js"
   },
   "dependencies": {
     "@xyflow/react": "^12.4.4",

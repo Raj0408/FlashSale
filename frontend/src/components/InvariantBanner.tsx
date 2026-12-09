@@ -11,40 +11,42 @@ export function InvariantBanner({ invariants, onReset }: InvariantBannerProps) {
     invariants.available + invariants.reserved + invariants.sold + invariants.inEscrow;
 
   return (
-    <header className="h-14 px-4 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-4 shrink-0">
+    <header className="h-11 px-3 bg-[#0b0f19] border-b border-slate-800/90 flex items-center justify-between gap-3 shrink-0">
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-2">
-          <div className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse" />
-          <span className="font-bold tracking-tight text-sm text-slate-100">
-            FLASHSALE <span className="text-cyan-400 font-mono">// CHAOS SANDBOX</span>
+          <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" aria-hidden="true" />
+          <span className="font-semibold tracking-tight text-xs text-slate-100 uppercase">
+            FLASHSALE <span className="text-cyan-400 font-mono font-medium">// TERMINAL</span>
           </span>
         </div>
 
+        <span className="h-4 w-px bg-slate-800" aria-hidden="true" />
+
         <div
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-semibold border ${
+          className={`flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-[11px] font-mono font-semibold border ${
             invariants.driftDetected
-              ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
-              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+              ? 'bg-rose-500/10 text-rose-300 border-rose-500/40'
+              : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/35'
           }`}
         >
           {invariants.driftDetected ? (
             <>
-              <AlertOctagon className="w-3.5 h-3.5" /> DRIFT DETECTED
+              <AlertOctagon className="w-3 h-3" aria-hidden="true" /> DRIFT DETECTED
             </>
           ) : (
             <>
-              <CheckCircle2 className="w-3.5 h-3.5" /> VERIFIED: 0 DRIFT
+              <CheckCircle2 className="w-3 h-3" aria-hidden="true" /> VERIFIED: 0 DRIFT
             </>
           )}
         </div>
       </div>
 
       {/* Mathematical Invariants */}
-      <div className="hidden lg:flex items-center gap-6 text-xs font-mono">
-        <div className="flex items-center gap-2 bg-slate-950/80 px-3 py-1.5 rounded-lg border border-slate-800">
-          <span className="text-slate-400">Stock:</span>
+      <div className="hidden lg:flex items-center gap-2 text-[11px] font-mono tabular-nums">
+        <div className="flex items-center gap-1.5 bg-[#020617] px-2.5 py-1 rounded-sm border border-slate-800/90">
+          <span className="text-slate-500 uppercase text-[10px]">Stock</span>
           <span className="text-slate-100 font-semibold">{invariants.initialStock}</span>
-          <span className="text-slate-500">==</span>
+          <span className="text-slate-600">=</span>
           <span className="text-cyan-300" title="Available">
             {invariants.available}
           </span>
@@ -63,12 +65,12 @@ export function InvariantBanner({ invariants, onReset }: InvariantBannerProps) {
           <span className="text-slate-500">({stockSum})</span>
         </div>
 
-        <div className="flex items-center gap-2 bg-slate-950/80 px-3 py-1.5 rounded-lg border border-slate-800">
-          <span className="text-slate-400">Ledger Cash:</span>
+        <div className="flex items-center gap-1.5 bg-[#020617] px-2.5 py-1 rounded-sm border border-slate-800/90">
+          <span className="text-slate-500 uppercase text-[10px]">Ledger</span>
           <span className="text-emerald-300 font-semibold">
             ₹{invariants.totalWalletCash.toLocaleString('en-IN')}
           </span>
-          <span className="text-slate-500">==</span>
+          <span className="text-slate-600">=</span>
           <span className="text-slate-300">
             ₹{invariants.initialCash.toLocaleString('en-IN')}
           </span>
@@ -76,11 +78,12 @@ export function InvariantBanner({ invariants, onReset }: InvariantBannerProps) {
       </div>
 
       <button
+        type="button"
         onClick={onReset}
-        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors"
+        className="cursor-pointer flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/80 text-slate-200 text-[11px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
         title="Reset Inventory"
       >
-        <RefreshCw className="w-3.5 h-3.5" /> Reset
+        <RefreshCw className="w-3 h-3" aria-hidden="true" /> Reset
       </button>
     </header>
   );
