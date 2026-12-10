@@ -1,0 +1,1 @@
+1. Setup the GO and Postgres and Docker
