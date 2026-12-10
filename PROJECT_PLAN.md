@@ -4,7 +4,11 @@
 
 Build a runnable ticket reservation backend that can be exercised under repeatable load. Go is the primary implementation; Spring Boot implements the same reservation API as a comparison. The UI should help a reviewer understand contention, request outcomes, and inventory correctness, then show benchmark evidence once real services are connected.
 
-## Current milestone: make contention legible
+## Accepted UI baseline
+
+The UI at commit `24b031f` is accepted for now. Further visual changes are deferred. Backend integration may add authentication, access status, live data, saved reports, and local setup instructions.
+
+The implementation design is in [BACKEND_PLAN.md](BACKEND_PLAN.md). Progress, dependencies, completion evidence, and review questions are tracked in [BACKEND_TASKS.md](BACKEND_TASKS.md). Backend implementation has not started.
 
 - Rework the simulation lab so the first screen explains the experiment: buyers compete for limited tickets, one request gets a reservation, duplicate or over-capacity requests do not, and an expired hold becomes available again.
 - Provide clear steps: **Watch normal traffic → Make buyers compete → Release a hold and retry**.
@@ -24,9 +28,11 @@ Build a runnable ticket reservation backend that can be exercised under repeatab
 ## Backend milestone
 
 - Implement matching `POST /reservations` contracts in Go and Spring Boot, including request idempotency, bounded stock, and explicit errors.
-- Use Redis for the atomic reservation and request-key path; use Postgres for durable orders and audit records. Define recovery behavior for partial writes before claiming cross-store correctness.
+- Use Postgres as the authority for reservations, ticket ownership, and durable idempotency records. Redis provides admission control and read caching; it cannot independently authorize ownership. This supersedes the earlier Redis-first reservation direction.
 - Run both services against equivalent configurations and isolated/reset data. Capture workload settings, throughput, latency percentiles, errors, and inventory reconciliation.
 - Use actual request IDs and reservation events to power the UI trace; replace simulated telemetry with run-attributed backend measurements.
+- Require explicit owner approval for time-limited hosted execution. Keep previous measured reports public and provide a complete local Docker setup without hosted access requirements.
+- Use only a provider-enforced no-charge allowance for hosted execution; disable live access when that allowance ends and retain static reports and local setup instructions.
 
 ## Interview proof and counter-questions
 
@@ -34,7 +40,7 @@ Be ready to explain:
 
 - How concurrent requests reserve stock without overselling, and what atomic operation enforces that.
 - What an idempotency key protects against and how retries return the original result.
-- What happens if Redis accepts a hold but Postgres cannot persist the order, or if checkout times out after acquiring a hold.
+- What happens if Postgres commits a hold but the response is lost, or if Redis restarts before a retry.
 - How holds expire, how inventory is released, and how duplicate or delayed events are handled.
 - Which load profile, machine, service limits, and data shape produced each benchmark; where the bottleneck appeared.
 - Why Go and Spring Boot results are comparable, and what the test does not establish about production capacity.
